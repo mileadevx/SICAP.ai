@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   hasDisallowedSegmentChars,
+  isDepthOk,
   isQueryLengthOk,
   lastValue,
   parsePage,
@@ -52,6 +53,16 @@ describe("isQueryLengthOk", () => {
     expect(isQueryLengthOk(undefined)).toBe(true);
     expect(isQueryLengthOk("a".repeat(2000))).toBe(true);
     expect(isQueryLengthOk("a".repeat(2001))).toBe(false);
+  });
+});
+
+describe("isDepthOk", () => {
+  it("allows pages up to the first 1,000 results", () => {
+    expect(isDepthOk(1, 100)).toBe(true);
+    expect(isDepthOk(10, 100)).toBe(true);
+    expect(isDepthOk(11, 100)).toBe(false);
+    expect(isDepthOk(50, 20)).toBe(true);
+    expect(isDepthOk(51, 20)).toBe(false);
   });
 });
 

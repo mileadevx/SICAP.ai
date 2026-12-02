@@ -176,7 +176,6 @@ export function AdvancedSearch({ query, setOpen }: AdvancedSearchProps) {
       body: JSON.stringify({ query: filters.q, filters, mode: "advanced" }),
     });
     router.push(`/cauta?${params.toString()}`);
-    router.refresh();
     setOpen(false);
   }
 

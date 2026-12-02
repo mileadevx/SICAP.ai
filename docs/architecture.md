@@ -72,7 +72,7 @@ After the tool returns, `chargeCredits` adds the real cost to the day and month 
 
 This is an approximation of the public API's credit ledger, not a shared wallet. A paid API plan does not raise the MCP allowance. The `${userId}:d:${day}` rows from the earlier 500 calls a day limit are no longer read. The day, month and minute messages are in Romanian and point to https://api.sicap.ai/ for higher limits. Better Auth's own limiter can't see MCP-adapter traffic, so tools enforce this directly. Each call logs an Axiom `mcp.tool` event with `userId`, `tool`, args (incl. query text), `n`, `credits`, `limitReached` (set on the call that uses up a day or month), `latencyMs`, and `status` (`ok` / `rate_limited` / `error`).
 
-Tool failures return an MCP tool error (`isError: true`) with the same `{ error }` JSON text; rate-limit errors also carry `retryAfter` in seconds. They also carry `instructions`, English text from `limitInstructions` written for the calling agent: for the day and month windows it says to stop calling, to tell the user the free allowance is used up and when it resets, and to point them to the paid plans at https://api.sicap.ai/pricing. For the minute and `busy` rejections it only says how long to wait. The successful call whose charge crosses an allowance gets the day or month text as a second content block (`chargeCredits` reports the window in `reached`, on that one call only, from the settled counters), so the user hears about it even if the agent makes no further call. An expired access token gets the same 401 and `WWW-Authenticate` response as a missing one, so clients refresh the token. Signed-in `/cauta` results and MCP tool calls write one `account_read` usage log line each (`lib/account-read.ts`), with per-account read counters for the Bucharest calendar day and a ten-minute window kept in `mcp_rate_limit` under `${userId}:r:d:${day}` and `${userId}:r:t:${bucket}`.
+Tool failures return an MCP tool error (`isError: true`) with the same `{ error }` JSON text; rate-limit errors also carry `retryAfter` in seconds. They also carry `instructions`, English text from `limitInstructions` written for the calling agent: for the day and month windows it says to stop calling, to tell the user the free allowance is used up and when it resets, and to point them to the paid plans at https://api.sicap.ai/pricing. For the minute and `busy` rejections it only says how long to wait. The successful call whose charge crosses an allowance gets the day or month text as a second content block (`chargeCredits` reports the window in `reached`, on that one call only, from the settled counters), so the user hears about it even if the agent makes no further call. An expired access token gets the same 401 and `WWW-Authenticate` response as a missing one, so clients refresh the token. Signed-in `/cauta` results and MCP tool calls write one `account_read` usage log line each (`lib/account-limit.ts` for search, `lib/account-read.ts` for MCP), with per-account read counters for the Bucharest calendar day and a ten-minute window kept in `mcp_rate_limit` under `${userId}:r:d:${day}` and `${userId}:r:t:${bucket}`. For MCP the counters are logged only. Signed-in search enforces limits on them (see [Signed-in search limits](#signed-in-search-limits)), and MCP reads add to the same counters.
 
 ### Gotchas
 
@@ -84,6 +84,40 @@ Tool failures return an MCP tool error (`isError: true`) with the same `{ error 
 ## Search and page inputs
 
 `apps/web/src/utils/params.ts` holds the shared parsing for URL input. Page size is an integer from 1 to 100 (default 20, matching the largest option in `components/per-page.tsx`) on `/cauta` and on the company and authority lists; the MCP tools keep their own cap of 50 (`clampPerPage`). A repeated query key is read as its last value. `db` is a list by design: `normalizeIndexes` in `packages/api/src/es/search-contracts.ts` splits it on commas, keeps the three search indexes and falls back to all three when none is given. A search text longer than 2,000 characters returns no results without querying Elasticsearch. Entity and contract pages answer not-found for an id segment that contains a quote or an angle bracket; ids are otherwise free-form (`RO` prefixes, foreign ids with dots, hyphens and parentheses all occur).
+
+## Signed-in search limits
+
+`lib/account-limit.ts` caps the search rows a signed-in account reads on `/cauta`. A row is one search result returned. Anonymous requests run no limiter query.
+
+| Window | Per account | Per IP (signed-in reads only) |
+|---|---|---|
+| Ten minutes (current plus previous ten-minute bucket) | 1,500 rows | 4,500 rows |
+| Bucharest calendar day | 3,000 rows | 9,000 rows |
+
+The constants (`ACCOUNT_TEN_MIN_ROWS`, `ACCOUNT_DAY_ROWS`, `IP_FACTOR`) live in that file. IPv6 addresses are keyed on their /64 and `::ffff:` addresses as IPv4 (`ipKey`). A request with no IP skips the IP check. For everyone, signed in or not, `isDepthOk` in `utils/params.ts` stops paging at the first 1,000 results (`page * perPage <= 1000`): a deeper page renders a notice and runs no query, and the next-page link is hidden before the cap.
+
+`SearchList` calls `reserveAccountRead` with `rows: perPage` before the Elasticsearch query. One `db.batch` adds `perPage` to the account day and bucket rows (`${userId}:r:d:${day}`, `${userId}:r:t:${bucket}`) and the IP rows (`ip:${ipKey}:r:d:${day}`, `ip:${ipKey}:r:t:${bucket}`, owner `ip:${ipKey}`), reads both previous buckets and reads the account's `account_limit` row. The request is denied when the account is blocked or a counter was already at its limit before this request, checked in the order `blocked`, `day`, `ip_day`, `10m`, `ip_10m`. Parallel requests see each other through the upserts, and an account ends a window at most one page over. A denied request refunds its reservation, logs one `account_read` line with `n=0`, `threshold=<reason>` and `action=block`, and renders `SearchNotice` in place of the results. An allowed request runs the search, then `settleAccountRead` refunds `perPage` minus the rows returned and, when rows came back, logs the usual line with `threshold=-` and `action=log`. A search that throws refunds the whole reservation. The settle is passed to `after` as a promise before the search is awaited, so it also runs when the client disconnects mid-request.
+
+The limiter fails open. Any database error, including a missing `account_limit` table, lets the search through and logs `account_read.failed`.
+
+### Per-account overrides
+
+`account_limit` holds one optional row per account: `blocked`, `day_rows` and `ten_min_rows` (each replaces the default for that account when not null), `note` and `updated_at`. An account with `day_rows` or `ten_min_rows` set also skips the IP ceiling and does not count toward it. A blocked account keeps its MCP allowance. Edit rows in Drizzle Studio or with SQL:
+
+```sql
+-- block an account
+INSERT INTO account_limit (user_id, blocked, note, updated_at)
+VALUES ('<user id>', 1, 'manual block', unixepoch() * 1000)
+ON CONFLICT (user_id) DO UPDATE SET blocked = 1, note = excluded.note, updated_at = excluded.updated_at;
+
+-- raise an account's allowance
+INSERT INTO account_limit (user_id, day_rows, ten_min_rows, note, updated_at)
+VALUES ('<user id>', 20000, 5000, 'research project', unixepoch() * 1000)
+ON CONFLICT (user_id) DO UPDATE SET day_rows = excluded.day_rows,
+  ten_min_rows = excluded.ten_min_rows, note = excluded.note, updated_at = excluded.updated_at;
+```
+
+Rollout: apply the `account_limit` migration (`0002_curvy_korath.sql`, `pnpm db:migrate`) before the deploy. Without the table the limiter fails open and nothing is enforced.
 
 ## OG images
 

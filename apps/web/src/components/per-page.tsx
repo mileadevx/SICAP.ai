@@ -18,6 +18,8 @@ export function PerPage({ total, pathname = "cauta" }: PerPageProps) {
     setValue(value);
     const params = new URLSearchParams(searchParams.toString());
     params.set("perPage", value);
+    // The page number counts pages of the old size, so start again from the first page.
+    params.delete("p");
     router.push(`${pathname}?${params.toString()}`);
   };
 

@@ -102,6 +102,25 @@ describe("formatAccountReadLine", () => {
     });
     expect(line).toContain(" ip=1.2.3.4 ");
   });
+
+  const fields = {
+    userId: "u",
+    kind: "list",
+    id: "x",
+    n: 0,
+    via: "search",
+    nDay: 3000,
+    n10m: 40,
+  } as const;
+
+  it("ends with the default threshold and action", () => {
+    expect(formatAccountReadLine(fields)).toMatch(/ threshold=- action=log$/);
+  });
+
+  it("writes the threshold and action of a denied read", () => {
+    const line = formatAccountReadLine({ ...fields, threshold: "day", action: "block" });
+    expect(line).toMatch(/ threshold=day action=block$/);
+  });
 });
 
 describe("listRequestId", () => {

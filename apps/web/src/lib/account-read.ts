@@ -25,9 +25,13 @@ export interface AccountReadFields {
   ip?: string | null;
   nDay: number;
   n10m: number;
+  /** The limit that denied the read, `-` when none did. */
+  threshold?: string;
+  action?: "log" | "block";
 }
 
-const BUCKET_MS = 600_000;
+/** Width of one ten-minute read bucket. */
+export const BUCKET_MS = 600_000;
 
 const dayFormat = new Intl.DateTimeFormat("en-CA", {
   timeZone: "Europe/Bucharest",
@@ -68,8 +72,8 @@ export function formatAccountReadLine(f: AccountReadFields): string {
     `ip=${f.ip ? enc(f.ip) : ""}`,
     `nDay=${f.nDay}`,
     `n10m=${f.n10m}`,
-    "threshold=-",
-    "action=log",
+    `threshold=${f.threshold ?? "-"}`,
+    `action=${f.action ?? "log"}`,
   ].join(" ");
 }
 
