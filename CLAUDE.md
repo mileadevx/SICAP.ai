@@ -85,7 +85,7 @@ The app queries four indices via `packages/api/src/es/`:
 
 ### Database Schema
 
-Located in `apps/web/src/db/schema.ts`. Better Auth tables: `user`, `session`, `account`, `verification`. MCP OAuth-provider tables: `oauthApplication`, `oauthAccessToken`, `oauthConsent`. MCP rate limiting: `mcp_rate_limit`.
+Located in `apps/web/src/db/schema.ts`. Better Auth tables: `user`, `session`, `account`, `verification`. MCP OAuth-provider tables: `oauthApplication`, `oauthAccessToken`, `oauthConsent`. MCP rate limiting and read counters: `mcp_rate_limit`. Per-account search limit overrides: `account_limit`.
 
 ### API Package Pattern
 
@@ -103,6 +103,10 @@ Firm pages, the footer and `/despre` carry plain anchors to harta-firmelor.ro (t
 ### MCP Server
 
 Authenticated users query the procurement data from Claude and other agents via an OAuth-authenticated MCP server at `/api/mcp` (Better Auth `mcp` plugin + `mcp-handler`, stateless Streamable HTTP). Six read-only tools (`search_contracts`, `get_contract`, `get_company`, `get_authority`, `get_locality_stats`, `get_totals`) wrap `packages/api`, with per-user limits (60 calls a minute, 100 credits a day, 1,000 a month; one credit per contract returned) and Axiom telemetry. Deep dive: `docs/architecture.md`.
+
+### Search limits
+
+Signed-in `/cauta` reads are capped per account (1,500 rows per ten minutes, 3,000 per Bucharest day) and per IP (three times that) in `lib/account-limit.ts`, failing open on database errors. Every search stops at the first 1,000 results. Overrides and blocks live in `account_limit`. Deep dive: [`docs/architecture.md`](docs/architecture.md#signed-in-search-limits).
 
 ### Environment Variables
 

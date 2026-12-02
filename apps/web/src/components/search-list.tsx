@@ -1,9 +1,10 @@
 import { headers } from "next/headers";
 import { after } from "next/server";
 import { auth } from "@/lib/auth";
-import { listRequestId, recordAccountRead, requestIp } from "@/lib/account-read";
+import { type ReadReservation, reserveAccountRead, settleAccountRead } from "@/lib/account-limit";
+import { listRequestId, requestIp } from "@/lib/account-read";
 import { formatNumber } from "@/utils";
-import { isQueryLengthOk, lastValue, parsePage, parsePerPage } from "@/utils/params";
+import { isDepthOk, isQueryLengthOk, lastValue, parsePage, parsePerPage } from "@/utils/params";
 import type { IndexName } from "@sicap/api";
 import { searchContracts } from "@sicap/api";
 
@@ -12,6 +13,7 @@ import { Pagination } from "./pagination";
 import { PerPage } from "./per-page";
 import { FilterDetails } from "./filter-details";
 import { CSVDownload } from "./csv-download";
+import { SearchNotice } from "./search-notice";
 
 export interface SearchParams {
   q: string;
@@ -55,6 +57,10 @@ export async function SearchList({ searchParams }: SearchListProps) {
   const countySupplier = lastValue(searchParams.countySupplier);
   const euFunds = lastValue(searchParams.euFunds);
 
+  if (!isDepthOk(page, perPage)) {
+    return <SearchNotice reason="depth" />;
+  }
+
   const filters = {
     // Index selection is normalized inside searchContracts.
     db: (db === undefined ? undefined : Array.isArray(db) ? db : [db]) as IndexName[] | undefined,
@@ -72,27 +78,52 @@ export async function SearchList({ searchParams }: SearchListProps) {
     euFunds: euFunds === "true",
   };
 
-  const results = isQueryLengthOk(query)
-    ? await searchContracts({ query, page, perPage, filters })
-    : { items: [], total: 0 };
+  const queryOk = isQueryLengthOk(query);
 
-  const rowCount = results.items.length;
-  if (rowCount > 0) {
-    try {
-      const reqHeaders = await headers();
-      const session = await auth.api.getSession({ headers: reqHeaders });
-      if (session?.user?.id) {
-        const userId = session.user.id;
-        const ip = requestIp(reqHeaders);
-        const id = listRequestId({ query, filters, page, perPage });
-        after(() =>
-          recordAccountRead({ userId, kind: "list", id, n: rowCount, via: "search", ip }),
-        );
-      }
-    } catch {
-      // usage logging must never break the page
+  let userId: string | null = null;
+  let ip = "";
+  try {
+    const reqHeaders = await headers();
+    const session = await auth.api.getSession({ headers: reqHeaders });
+    if (session?.user?.id) {
+      userId = session.user.id;
+      ip = requestIp(reqHeaders);
     }
+  } catch {
+    // a failed session read counts as anonymous
   }
+
+  // Signed-in reads only. The limiter fails open, so it never breaks the page.
+  let reservation: ReadReservation | null = null;
+  if (userId && queryOk) {
+    const id = listRequestId({ query, filters, page, perPage });
+    const decision = await reserveAccountRead({
+      userId,
+      ip,
+      kind: "list",
+      id,
+      via: "search",
+      rows: perPage,
+    });
+    if (!decision.allowed) {
+      return <SearchNotice reason={decision.reason} />;
+    }
+    reservation = decision.reservation;
+  }
+
+  const search = queryOk ? searchContracts({ query, page, perPage, filters }) : null;
+  if (search && reservation) {
+    const held = reservation;
+    // Registered as a promise before the search is awaited, so the reservation is settled even
+    // when the client disconnects mid-request. A failed search refunds all of it.
+    after(
+      search.then(
+        (found) => settleAccountRead(held, found.items.length),
+        () => settleAccountRead(held, 0),
+      ),
+    );
+  }
+  const results = search ? await search : { items: [], total: 0 };
 
   return (
     <div className="flex flex-col gap-4">
@@ -114,7 +145,7 @@ export async function SearchList({ searchParams }: SearchListProps) {
       <Pagination
         page={page}
         hasPreviousPage={page > 1}
-        hasNextPage={page * perPage < results.total}
+        hasNextPage={page * perPage < results.total && isDepthOk(page + 1, perPage)}
       />
     </div>
   );

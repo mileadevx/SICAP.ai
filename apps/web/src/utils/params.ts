@@ -1,6 +1,8 @@
 export const DEFAULT_PER_PAGE = 20;
 export const MAX_PER_PAGE = 100;
 export const MAX_QUERY_LENGTH = 2000;
+/** Deepest result a search can page to. Narrower filters reach the rest. */
+export const MAX_SEARCH_DEPTH = 1000;
 
 type ParamValue = string | string[] | number | undefined | null;
 
@@ -36,6 +38,11 @@ export function parsePage(value: ParamValue): number {
 /** True when the search text is within the supported length. */
 export function isQueryLengthOk(query: string | undefined): boolean {
   return (query ?? "").length <= MAX_QUERY_LENGTH;
+}
+
+/** True when the page lies within the first `MAX_SEARCH_DEPTH` results. */
+export function isDepthOk(page: number, perPage: number): boolean {
+  return page * perPage <= MAX_SEARCH_DEPTH;
 }
 
 const DISALLOWED_SEGMENT_CHARS = /['"<>]/;
