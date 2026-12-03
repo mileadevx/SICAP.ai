@@ -81,8 +81,8 @@ export const dayRowsSetting = (): number | null => limitSetting("SEARCH_ROWS_DAY
 /** A counted page asked for again within this time is served without being counted again. */
 export const REPEAT_MS = 300_000;
 
-// Row ids in `mcp_rate_limit`. They are the ones `recordAccountRead` writes, so MCP reads and
-// search reads add up in the same counters.
+// Row ids in `mcp_rate_limit` for the site's reads. MCP reads have their own counters
+// (`recordAccountRead`), so they use none of this allowance.
 function countersFor(userId: string, day: number, bucket: number) {
   return {
     day: { id: `${userId}:r:d:${day}`, windowStart: day },

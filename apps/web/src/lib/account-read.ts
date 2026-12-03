@@ -110,9 +110,11 @@ function sortKeys(value: unknown): unknown {
 }
 
 /**
- * Adds `n` to the per-account day and ten-minute read counters in `mcp_rate_limit`
- * (keys `${userId}:r:d:${day}` and `${userId}:r:t:${bucket}`) with atomic upserts in one
- * batch, then writes one `account_read` usage log line. Logging only: never throws.
+ * Adds `n` to the account's day and ten-minute MCP read counters in `mcp_rate_limit`
+ * (keys `${userId}:m:d:${day}` and `${userId}:m:t:${bucket}`) with atomic upserts in one
+ * batch, then writes one `account_read` usage log line. The counters are apart from the ones
+ * the site's limiter keeps (`:r:`), so MCP reads use none of the site's daily allowance.
+ * Logging only: never throws.
  */
 export async function recordAccountRead(input: {
   userId: string;
@@ -140,12 +142,12 @@ export async function recordAccountRead(input: {
         .returning({ count: mcpRateLimit.count });
 
     const [[dayRow], [bucketRow], prevRows] = await db.batch([
-      upsert(`${userId}:r:d:${day}`, day),
-      upsert(`${userId}:r:t:${bucket}`, bucket),
+      upsert(`${userId}:m:d:${day}`, day),
+      upsert(`${userId}:m:t:${bucket}`, bucket),
       db
         .select({ count: mcpRateLimit.count })
         .from(mcpRateLimit)
-        .where(sql`${mcpRateLimit.id} = ${`${userId}:r:t:${bucket - 1}`}`),
+        .where(sql`${mcpRateLimit.id} = ${`${userId}:m:t:${bucket - 1}`}`),
     ]);
 
     const nDay = dayRow?.count ?? n;
