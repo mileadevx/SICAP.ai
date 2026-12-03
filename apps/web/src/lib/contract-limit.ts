@@ -3,6 +3,13 @@ import { sql } from "drizzle-orm";
 import { db, mcpRateLimit } from "@/db/schema";
 import { limitSetting, logFailure, writeLine } from "./account-limit";
 import { bucharestDay, formatAccountReadLine } from "./account-read";
+import {
+  effectiveLimit,
+  type LimitReached,
+  limitReached,
+  readGrant,
+  readOverride,
+} from "./limit-grant";
 
 /** The three contract page families, named by their URL segment. */
 export type ContractIndex = "licitatii" | "achizitii" | "achizitii-offline";
@@ -16,8 +23,9 @@ export interface ContractView {
 }
 
 export type ContractDecision =
-  // `line` is the usage log line to write, null when there is nothing to log.
-  { allowed: true; line: string | null } | { allowed: false; line: string };
+  // `line` is the usage log line to write, null when there is nothing to log. `limit` is what the
+  // limit screen shows.
+  { allowed: true; line: string | null } | { allowed: false; line: string; limit: LimitReached };
 
 /**
  * Different contracts an account may open per Bucharest day, from the `CONTRACTS_DAY` server
@@ -48,10 +56,11 @@ const addToCounter = (userId: string, day: number, amount: number | ReturnType<t
 /**
  * Counts a contract page opened by a signed-in account and says whether to show it. One batch
  * drops the account's marks from earlier days, marks this contract for today unless it is
- * already marked, and adds one to the day counter only when the mark was made. The same contract
- * opened again that day is not counted again and is shown unless the counter is past the limit. A new contract is refused when
- * the counter was already at the daily limit. Never throws: on a database error the page is
- * shown.
+ * already marked, adds one to the day counter only when the mark was made, and reads the
+ * account's override row and its `contracts` grant for this month. The same contract opened
+ * again that day is not counted again and is shown unless the counter is past the limit. A new contract is refused when the
+ * counter was already at the daily limit: `contracts_day`, else the setting, doubled on the day
+ * of a grant. Never throws: on a database error the page is shown.
  */
 export async function reserveContractView(view: ContractView): Promise<ContractDecision> {
   try {
@@ -59,7 +68,7 @@ export async function reserveContractView(view: ContractView): Promise<ContractD
     const day = bucharestDay(new Date(view.now ?? Date.now()));
     const mark = markId(userId, day, view);
     const token = randomInt(1, 2 ** 47);
-    const [, claimRows, counterRows] = await db.batch([
+    const [, claimRows, counterRows, overrideRows, grantRows] = await db.batch([
       db
         .delete(mcpRateLimit)
         .where(
@@ -75,11 +84,19 @@ export async function reserveContractView(view: ContractView): Promise<ContractD
         day,
         sql`CASE WHEN (SELECT count FROM mcp_rate_limit WHERE id = ${mark}) = ${token} THEN 1 ELSE 0 END`,
       ),
+      readOverride(userId),
+      readGrant(userId, "contracts", day),
     ]);
 
     const claimed = claimRows.length > 0;
     const opened = counterRows[0]?.count ?? (claimed ? 1 : 0);
-    const limit = contractsDaySetting();
+    const grant = grantRows[0];
+    // The account's own allowance replaces the setting; a grant made today doubles it.
+    const limit = effectiveLimit(
+      overrideRows[0]?.contractsDay ?? contractsDaySetting(),
+      grant,
+      day,
+    );
     // A contract already marked today is shown again. The exception is a counter past the limit:
     // that is the state a parallel request for the same new contract leaves behind between
     // counting it and being refused, and a repeat must not slip through in that gap.
@@ -104,6 +121,7 @@ export async function reserveContractView(view: ContractView): Promise<ContractD
           threshold: "contracts",
           action: "block",
         }),
+        limit: limitReached("contracts", grant, null, overrideRows[0]?.contractsDay),
       };
     }
     if (limit !== null && opened - 1 >= limit) {
@@ -126,6 +144,7 @@ export async function reserveContractView(view: ContractView): Promise<ContractD
           threshold: "contracts",
           action: "block",
         }),
+        limit: limitReached("contracts", grant, null, overrideRows[0]?.contractsDay),
       };
     }
     return { allowed: true, line: formatAccountReadLine({ ...fields, n: 1, nDay: opened }) };

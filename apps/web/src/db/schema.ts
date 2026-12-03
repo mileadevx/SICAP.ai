@@ -153,14 +153,37 @@ export const mcpRateLimit = sqliteTable(
   }),
 );
 
-// Per-account overrides for the signed-in search limits, edited by hand (Drizzle Studio or SQL).
+// Per-account overrides for the signed-in limits, edited by hand (Drizzle Studio or SQL). A null
+// column falls back to the default; 0 or less refuses everything that limit covers.
 export const accountLimit = sqliteTable("account_limit", {
   userId: text("user_id")
     .primaryKey()
     .references(() => user.id, { onDelete: "cascade" }),
   blocked: integer("blocked", { mode: "boolean" }).notNull().default(false),
   dayRows: integer("day_rows"), // replaces the SEARCH_ROWS_DAY setting for this account
-  tenMinRows: integer("ten_min_rows"), // no longer read
+  listResults: integer("list_results"), // replaces the depth of one search or list
+  contractsDay: integer("contracts_day"), // replaces the CONTRACTS_DAY setting for this account
   note: text("note"),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }),
 });
+
+// One extra tranche of a limit, confirmed by the account on the limit screen. At most one per
+// account, kind and Bucharest month: the id is `${userId}:${kind}:${month}`. It doubles the limit
+// only on `day`, the Bucharest day it was made.
+export const limitGrant = sqliteTable(
+  "limit_grant",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    kind: text("kind").notNull(), // rows, depth or contracts
+    month: integer("month").notNull(), // YYYYMM in Europe/Bucharest
+    day: integer("day").notNull(), // YYYYMMDD in Europe/Bucharest
+    scope: text("scope"), // depth only: the key of the one list the grant applies to
+    createdAt: integer("created_at", { mode: "timestamp_ms" }),
+  },
+  (t) => ({
+    userIdIndex: index("limit_grant__user_id__idx").on(t.userId),
+  }),
+);

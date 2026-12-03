@@ -13,6 +13,7 @@ import { Chart } from "./chart";
 import { PerPage } from "./per-page";
 import { CSVDownload } from "./csv-download";
 import { TopCompanies } from "./top-companies";
+import { LimitScreen } from "./limit-screen";
 import { SearchNotice } from "./search-notice";
 
 interface AuthorityAllProps {
@@ -29,6 +30,9 @@ export async function AuthorityAll({ nationalId, searchParams }: AuthorityAllPro
     via: "page",
     request: { query: "", filters: { list: `autoritate/${nationalId}` } },
   });
+  if (access.limit) {
+    return <LimitScreen limit={access.limit} />;
+  }
   if (access.notice) {
     return <SearchNotice reason={access.notice} />;
   }

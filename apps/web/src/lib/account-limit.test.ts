@@ -23,7 +23,14 @@ vi.mock("next-axiom", () => ({
 
 vi.mock("@/db/schema", () => ({
   mcpRateLimit: { id: "id", userId: "user_id", windowStart: "window_start", count: "count" },
-  accountLimit: { userId: "user_id", blocked: "blocked", dayRows: "day_rows" },
+  accountLimit: {
+    userId: "user_id",
+    blocked: "blocked",
+    dayRows: "day_rows",
+    listResults: "list_results",
+    contractsDay: "contracts_day",
+  },
+  limitGrant: { id: "id", day: "day", scope: "scope" },
   db: {
     insert: () => ({
       values: (v: InsertCall) => {
@@ -78,36 +85,43 @@ const request = (over: Partial<ReadRequest> = {}): ReadRequest => ({
   ...over,
 });
 
-type Override = { blocked?: boolean; dayRows?: number | null };
+type Override = { blocked?: boolean; dayRows?: number | null; listResults?: number | null };
+type Grant = { day: number; scope?: string | null };
 const overrideRows = (o: Override | undefined) =>
-  o === undefined ? [] : [{ blocked: false, dayRows: null, ...o }];
+  o === undefined
+    ? []
+    : [{ blocked: false, dayRows: null, listResults: null, contractsDay: null, ...o }];
+const grantRows = (g: Grant | undefined) => (g === undefined ? [] : [{ scope: null, ...g }]);
 const counter = (count: number | undefined) => (count === undefined ? [] : [{ count }]);
+
+type Reads = { override?: Override; rowsGrant?: Grant; depthGrant?: Grant };
 
 // What the batch of a counted read returns: the prune, the page claim (a row when this request
 // took it, none for a repeat), the day counter and the ten-minute bucket after the addition,
-// the previous bucket, then the override row.
-const counted = (s: {
-  repeat?: boolean;
-  day?: number;
-  bucket?: number;
-  prev?: number;
-  override?: Override;
-}) => [
+// the previous bucket, then the override row and the rows and depth grants.
+const counted = (s: { repeat?: boolean; day?: number; bucket?: number; prev?: number } & Reads) => [
   {},
   s.repeat ? [] : [{ windowStart: NOW }],
   [{ count: s.day ?? 100 }],
   [{ count: s.bucket ?? 100 }],
   counter(s.prev),
   overrideRows(s.override),
+  grantRows(s.rowsGrant),
+  grantRows(s.depthGrant),
 ];
 
-// What the batch of a free read returns: the three counters as they are, then the override row.
-const free = (s: { day?: number; bucket?: number; prev?: number; override?: Override }) => [
+// What the batch of a free read returns: the three counters as they are, then the override row
+// and the two grants.
+const free = (s: { day?: number; bucket?: number; prev?: number } & Reads) => [
   counter(s.day),
   counter(s.bucket),
   counter(s.prev),
   overrideRows(s.override),
+  grantRows(s.rowsGrant),
+  grantRows(s.depthGrant),
 ];
+
+const ROWS_LIMIT = { kind: "rows", confirmable: true, scope: null };
 
 const dayRow = { id: `u1:r:d:${DAY}`, userId: "u1", windowStart: DAY };
 const bucketRow = { id: `u1:r:t:${BUCKET}`, userId: "u1", windowStart: BUCKET };
@@ -173,7 +187,7 @@ describe("reserveAccountRead, counted read", () => {
         n10m: 100,
       },
     });
-    expect(hoisted.batches).toEqual([6]);
+    expect(hoisted.batches).toEqual([8]);
     expect(hoisted.insertCalls[0]).toMatchObject(pageRow);
     // The page mark carries the token the reservation keeps.
     expect(decision.allowed && decision.reservation?.claim).toBe(hoisted.insertCalls[0]?.count);
@@ -192,9 +206,9 @@ describe("reserveAccountRead, counted read", () => {
   it("denies when the counter was already at the limit", async () => {
     hoisted.batchResult = counted({ day: LIMIT + 100, bucket: 140 });
     const decision = await reserveAccountRead(request());
-    expect(decision).toEqual({ allowed: false, reason: "day" });
+    expect(decision).toEqual({ allowed: false, reason: "day", limit: ROWS_LIMIT });
     // The refund takes the rows back and forgets the page.
-    expect(hoisted.batches).toEqual([6, 3]);
+    expect(hoisted.batches).toEqual([8, 3]);
     expect(hoisted.insertCalls.slice(3)).toEqual([
       { ...dayRow, count: -100 },
       { ...bucketRow, count: -100 },
@@ -214,16 +228,16 @@ describe("reserveAccountRead, counted read", () => {
       allowed: true,
       reservation: { held: 0, claim: null, nDay: LIMIT + 99, n10m: 300 },
     });
-    expect(hoisted.batches).toEqual([6]);
+    expect(hoisted.batches).toEqual([8]);
   });
 
   it("denies a repeat while the counter is a full page past the limit", async () => {
     // What a parallel request for the same new page leaves behind before it is denied.
     hoisted.batchResult = counted({ repeat: true, day: LIMIT + 100, bucket: 300 });
     const decision = await reserveAccountRead(request());
-    expect(decision).toEqual({ allowed: false, reason: "day" });
+    expect(decision).toMatchObject({ allowed: false, reason: "day", limit: { kind: "rows" } });
     // Nothing was held, so nothing is refunded.
-    expect(hoisted.batches).toEqual([6]);
+    expect(hoisted.batches).toHaveLength(1);
     expect(hoisted.info.mock.calls[0]?.[0]).toContain(
       ` n=0 via=search ip=${IP} nDay=${LIMIT + 100} `,
     );
@@ -262,6 +276,7 @@ describe("reserveAccountRead, counted read", () => {
     await expect(reserveAccountRead(request())).resolves.toEqual({
       allowed: false,
       reason: "day",
+      limit: ROWS_LIMIT,
     });
   });
 
@@ -271,7 +286,41 @@ describe("reserveAccountRead, counted read", () => {
     await expect(reserveAccountRead(request())).resolves.toEqual({
       allowed: false,
       reason: "day",
+      limit: ROWS_LIMIT,
     });
+  });
+
+  it("doubles the daily limit on the day of a rows grant", async () => {
+    hoisted.batchResult = counted({ day: LIMIT + 600, rowsGrant: { day: DAY } });
+    await expect(reserveAccountRead(request())).resolves.toMatchObject({ allowed: true });
+    hoisted.batchResult = counted({ day: 2 * LIMIT + 100, rowsGrant: { day: DAY } });
+    await expect(reserveAccountRead(request())).resolves.toEqual({
+      allowed: false,
+      reason: "day",
+      limit: { kind: "rows", confirmable: false, scope: null },
+    });
+  });
+
+  it("does not double on another day of the month and is no longer confirmable", async () => {
+    hoisted.batchResult = counted({ day: LIMIT + 600, rowsGrant: { day: DAY - 1 } });
+    await expect(reserveAccountRead(request())).resolves.toEqual({
+      allowed: false,
+      reason: "day",
+      limit: { kind: "rows", confirmable: false, scope: null },
+    });
+  });
+
+  it("doubles the account's own allowance, not the setting", async () => {
+    const grant = { rowsGrant: { day: DAY } };
+    hoisted.batchResult = counted({ day: 450, override: { dayRows: 250 }, ...grant });
+    await expect(reserveAccountRead(request())).resolves.toMatchObject({ allowed: true });
+    hoisted.batchResult = counted({ day: 600, override: { dayRows: 250 }, ...grant });
+    await expect(reserveAccountRead(request())).resolves.toMatchObject({ reason: "day" });
+  });
+
+  it("keeps refusing with an allowance of 0, grant or not", async () => {
+    hoisted.batchResult = counted({ day: 100, override: { dayRows: 0 }, rowsGrant: { day: DAY } });
+    await expect(reserveAccountRead(request())).resolves.toMatchObject({ reason: "day" });
   });
 
   it("fails open", async () => {
@@ -300,7 +349,7 @@ describe("reserveAccountRead, free read", () => {
         n10m: 80,
       },
     });
-    expect(hoisted.batches).toEqual([4]);
+    expect(hoisted.batches).toEqual([6]);
     expect(hoisted.insertCalls).toEqual([]);
     expect(hoisted.deletes).toBe(0);
   });
@@ -325,8 +374,64 @@ describe("reserveAccountRead, free read", () => {
       allowed: false,
       reason: "blocked",
     });
-    expect(hoisted.batches).toEqual([4]);
+    expect(hoisted.batches).toEqual([6]);
     expect(hoisted.info.mock.calls[0]?.[0]).toContain(" nDay=240 ");
+  });
+});
+
+describe("reserveAccountRead, depth", () => {
+  const listRequest = (results: number, free = false) =>
+    request({ free, depth: { results, scope: "aaaabbbbccccdddd" } });
+  const DEPTH_LIMIT = { kind: "depth", confirmable: true, scope: "aaaabbbbccccdddd" };
+
+  it("allows a page within the default depth without an override", async () => {
+    hoisted.batchResult = counted({});
+    await expect(reserveAccountRead(listRequest(200))).resolves.toMatchObject({ allowed: true });
+  });
+
+  it("refuses a page past a lower list_results, refunds it and logs nothing", async () => {
+    hoisted.batchResult = counted({ override: { listResults: 50 } });
+    await expect(reserveAccountRead(listRequest(100))).resolves.toEqual({
+      allowed: false,
+      reason: "depth",
+      limit: DEPTH_LIMIT,
+    });
+    expect(hoisted.batches).toEqual([8, 3]);
+    expect(hoisted.info).not.toHaveBeenCalled();
+  });
+
+  it("refuses a free read past the depth too", async () => {
+    hoisted.batchResult = free({ override: { listResults: 0 } });
+    await expect(reserveAccountRead(listRequest(20, true))).resolves.toMatchObject({
+      reason: "depth",
+    });
+    expect(hoisted.batches).toEqual([6]);
+  });
+
+  it("doubles the depth only for the list the grant names", async () => {
+    const override = { listResults: 50 };
+    hoisted.batchResult = counted({
+      override,
+      depthGrant: { day: DAY, scope: "aaaabbbbccccdddd" },
+    });
+    await expect(reserveAccountRead(listRequest(100))).resolves.toMatchObject({ allowed: true });
+    hoisted.batchResult = counted({
+      override,
+      depthGrant: { day: DAY, scope: "ffffeeeeddddcccc" },
+    });
+    await expect(reserveAccountRead(listRequest(100))).resolves.toEqual({
+      allowed: false,
+      reason: "depth",
+      limit: { ...DEPTH_LIMIT, confirmable: false },
+    });
+  });
+
+  it("checks a blocked account before the depth", async () => {
+    hoisted.batchResult = counted({ override: { blocked: true, listResults: 0 } });
+    await expect(reserveAccountRead(listRequest(20))).resolves.toEqual({
+      allowed: false,
+      reason: "blocked",
+    });
   });
 });
 

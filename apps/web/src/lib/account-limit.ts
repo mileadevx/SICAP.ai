@@ -1,7 +1,7 @@
 import { randomInt } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { Logger } from "next-axiom";
-import { accountLimit, db, mcpRateLimit } from "@/db/schema";
+import { db, mcpRateLimit } from "@/db/schema";
 import {
   type AccountReadKind,
   type AccountReadVia,
@@ -9,8 +9,18 @@ import {
   bucharestDay,
   formatAccountReadLine,
 } from "./account-read";
+import {
+  depthLimit,
+  effectiveLimit,
+  type GrantRow,
+  type LimitReached,
+  limitReached,
+  type OverrideRow,
+  readGrant,
+  readOverride,
+} from "./limit-grant";
 
-export type ReadDenial = "blocked" | "day";
+export type ReadDenial = "blocked" | "day" | "depth";
 
 export interface ReadRequest {
   userId: string;
@@ -20,8 +30,13 @@ export interface ReadRequest {
   via: AccountReadVia;
   /** Rows to reserve: the most the request can return. */
   rows: number;
-  /** True for a read that does not use the daily allowance. Only a block refuses it. */
+  /** True for a read that does not use the daily allowance. Only a block or the depth refuses it. */
   free?: boolean;
+  /**
+   * For a search or a list: the deepest result this page reaches and the key of the list. The
+   * request is refused when the account's depth is below `results`.
+   */
+  depth?: { results: number; scope: string };
   now?: number;
 }
 
@@ -40,7 +55,10 @@ export interface ReadReservation {
 
 export type ReadDecision =
   // `reservation` is null when the limiter failed open.
-  { allowed: true; reservation: ReadReservation | null } | { allowed: false; reason: ReadDenial };
+  | { allowed: true; reservation: ReadReservation | null }
+  | { allowed: false; reason: "blocked" }
+  // `limit` is what the limit screen shows.
+  | { allowed: false; reason: "day" | "depth"; limit: LimitReached };
 
 /**
  * A limit kept in a server setting. Null means no limit: the setting is absent or is not a
@@ -132,12 +150,6 @@ const read = (id: string) =>
     .from(mcpRateLimit)
     .where(sql`${mcpRateLimit.id} = ${id}`);
 
-const readOverride = (userId: string) =>
-  db
-    .select({ blocked: accountLimit.blocked, dayRows: accountLimit.dayRows })
-    .from(accountLimit)
-    .where(sql`${accountLimit.userId} = ${userId}`);
-
 // Subtracts `rows` from the account's day and ten-minute counters. With `page`, also forgets
 // that the page was counted, so asking for it again is counted.
 async function refund(
@@ -158,10 +170,14 @@ async function refund(
   }
 }
 
-export async function writeLine(line: string): Promise<void> {
+export async function writeLine(line: string, fields?: Record<string, unknown>): Promise<void> {
   const log = new Logger();
   try {
-    log.info(line);
+    if (fields) {
+      log.info(line, fields);
+    } else {
+      log.info(line);
+    }
     await log.flush();
   } catch {
     // logging must never break the caller
@@ -183,15 +199,17 @@ export async function logFailure(err: unknown): Promise<void> {
  *
  * A counted read runs one batch: it marks the page as counted unless the same page was counted
  * in the last `REPEAT_MS`, adds the rows to the account's day counter and current ten-minute
- * bucket when the mark was made, and reads the previous bucket and the account's override row.
- * It is denied when the day counter was already at the daily limit before this request, so
- * parallel requests see each other and an account ends a day at most one page over. A repeat
- * holds no rows and is denied only when the counter is a full page past the limit.
+ * bucket when the mark was made, and reads the previous bucket, the account's override row and
+ * its `rows` and `depth` grants for this month. It is denied when the day counter was already at
+ * the daily limit before this request, so parallel requests see each other and an account ends a
+ * day at most one page over. A repeat holds no rows and is denied only when the counter is a
+ * full page past the limit.
  *
- * A free read (`request.free`) only reads the counters and the override row.
+ * A free read (`request.free`) only reads the counters, the override row and the grants.
  *
- * A blocked account is denied either way. The ten-minute figure is logged, not limited. Never
- * throws: on a database error the request is allowed with a null reservation.
+ * A blocked account is denied either way, and so is a request past the account's depth. The
+ * ten-minute figure is logged, not limited. Never throws: on a database error the request is
+ * allowed with a null reservation.
  */
 export async function reserveAccountRead(request: ReadRequest): Promise<ReadDecision> {
   try {
@@ -205,27 +223,45 @@ export async function reserveAccountRead(request: ReadRequest): Promise<ReadDeci
     let claim: number | null = null;
     let nDay: number;
     let n10m: number;
-    let override: { blocked: boolean; dayRows: number | null } | undefined;
+    let override: OverrideRow;
+    let rowsGrant: GrantRow;
+    let depthGrant: GrantRow;
     if (request.free) {
-      const [dayRows, bucketRows, previousRows, overrideRows] = await db.batch([
-        read(counters.day.id),
-        read(counters.bucket.id),
-        read(counters.previousId),
-        readOverride(userId),
-      ]);
+      const [dayRows, bucketRows, previousRows, overrideRows, rowsGrants, depthGrants] =
+        await db.batch([
+          read(counters.day.id),
+          read(counters.bucket.id),
+          read(counters.previousId),
+          readOverride(userId),
+          readGrant(userId, "rows", day),
+          readGrant(userId, "depth", day),
+        ]);
       nDay = dayRows[0]?.count ?? 0;
       n10m = (bucketRows[0]?.count ?? 0) + (previousRows[0]?.count ?? 0);
       override = overrideRows[0];
+      rowsGrant = rowsGrants[0];
+      depthGrant = depthGrants[0];
     } else {
       const token = randomInt(1, 2 ** 47);
       const page = { id: request.id, token };
-      const [, claimRows, dayRows, bucketRows, previousRows, overrideRows] = await db.batch([
+      const [
+        ,
+        claimRows,
+        dayRows,
+        bucketRows,
+        previousRows,
+        overrideRows,
+        rowsGrants,
+        depthGrants,
+      ] = await db.batch([
         prunePages(userId, now),
         claimPage(userId, request.id, now, token),
         addIfClaimed(userId, counters.day, rows, page),
         addIfClaimed(userId, counters.bucket, rows, page),
         read(counters.previousId),
         readOverride(userId),
+        readGrant(userId, "rows", day),
+        readGrant(userId, "depth", day),
       ]);
       if (claimRows.length > 0) {
         held = rows;
@@ -234,39 +270,58 @@ export async function reserveAccountRead(request: ReadRequest): Promise<ReadDeci
       nDay = dayRows[0]?.count ?? held;
       n10m = (bucketRows[0]?.count ?? held) + (previousRows[0]?.count ?? 0);
       override = overrideRows[0];
+      rowsGrant = rowsGrants[0];
+      depthGrant = depthGrants[0];
     }
 
-    // The account's own allowance replaces the setting.
-    const dayLimit = override?.dayRows ?? dayRowsSetting();
-
-    let reason: ReadDenial | null = null;
-    if (override?.blocked) {
-      reason = "blocked";
-    } else if (!request.free && dayLimit !== null && nDay - rows >= dayLimit) {
-      // A repeat holds no rows, so for it this asks whether the counter is a full page past the
-      // limit. That is the state a parallel request for the same new page leaves behind between
-      // counting it and being denied, and a repeat must not slip through in that gap.
-      reason = "day";
-    }
-
-    if (reason) {
-      // Best effort: a reservation that stays behind only makes the day a page tighter.
-      await refund(
+    // Best effort: a reservation that stays behind only makes the day a page tighter.
+    const release = () =>
+      refund(
         { userId, day, bucket },
         held,
         claim === null ? undefined : { id: request.id, token: claim },
       ).catch(() => {});
-      await writeLine(
+    const logBlock = (threshold: "blocked" | "day") =>
+      writeLine(
         formatAccountReadLine({
           ...request,
           n: 0,
           nDay: nDay - held,
           n10m: n10m - held,
-          threshold: reason,
+          threshold,
           action: "block",
         }),
       );
-      return { allowed: false, reason };
+
+    if (override?.blocked) {
+      await release();
+      await logBlock("blocked");
+      return { allowed: false, reason: "blocked" };
+    }
+    // Inside the default depth only an account whose `list_results` is below it is refused here:
+    // `listAccess` refuses a deeper page before the read. Not logged, like that check.
+    const depth = request.depth;
+    if (depth && depth.results > depthLimit(override, depthGrant, day, depth.scope)) {
+      await release();
+      return {
+        allowed: false,
+        reason: "depth",
+        limit: limitReached("depth", depthGrant, depth.scope, override?.listResults),
+      };
+    }
+    // The account's own allowance replaces the setting; a grant made today doubles it.
+    const dayLimit = effectiveLimit(override?.dayRows ?? dayRowsSetting(), rowsGrant, day);
+    // A repeat holds no rows, so for it this asks whether the counter is a full page past the
+    // limit. That is the state a parallel request for the same new page leaves behind between
+    // counting it and being denied, and a repeat must not slip through in that gap.
+    if (!request.free && dayLimit !== null && nDay - rows >= dayLimit) {
+      await release();
+      await logBlock("day");
+      return {
+        allowed: false,
+        reason: "day",
+        limit: limitReached("rows", rowsGrant, null, override?.dayRows),
+      };
     }
 
     return {
