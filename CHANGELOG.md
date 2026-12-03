@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.28.0](https://github.com/sicap-pro/SICAP.ai/compare/sicap-v0.27.0...sicap-v0.28.0) (2026-12-03)
+
+
+### Features
+
+* **contracts:** limit the contracts a signed-in account opens per day ([8d7b409](https://github.com/sicap-pro/SICAP.ai/commit/8d7b409abce1f821a4ba3b636e58a5c7d5ffba0a))
+* **contracts:** limit the contracts a signed-in account opens per day ([3c234a0](https://github.com/sicap-pro/SICAP.ai/commit/3c234a01195b0548ca31a766d93855883c335ccc))
+* **limits:** mail contact form messages through Listmonk ([cb667f4](https://github.com/sicap-pro/SICAP.ai/commit/cb667f4a50bfaae19cfeee7721adcd60e468d92c))
+* **limits:** mail contact form messages through Listmonk ([1d310e2](https://github.com/sicap-pro/SICAP.ai/commit/1d310e2a61ad797505fc107e6887119b3d4102ec))
+* **limits:** one limit screen, a monthly confirmation and per-account overrides ([9f43d70](https://github.com/sicap-pro/SICAP.ai/commit/9f43d7032dc2be0c5e961ea2a9bb85272941e81a))
+* **limits:** one limit screen, a monthly confirmation and per-account overrides ([d23c76e](https://github.com/sicap-pro/SICAP.ai/commit/d23c76e48eb509578ec7797424c12326cca1cf2f))
+* **search:** cap list depth and count list pages like search ([5a458fb](https://github.com/sicap-pro/SICAP.ai/commit/5a458fbd40a87bf8bba3b20b053960f6230361f9))
+* **search:** cap list depth and count list pages like search ([54799a4](https://github.com/sicap-pro/SICAP.ai/commit/54799a4d6c195f4383a827aedd13de1422275580))
+* **search:** leave plain searches and repeated pages out of the allowance ([a7948f5](https://github.com/sicap-pro/SICAP.ai/commit/a7948f5ad88935b31ec2bd97b3ee381f6b883e75))
+* **search:** read the daily search allowance from a server setting ([b4366ea](https://github.com/sicap-pro/SICAP.ai/commit/b4366ead34a5cfd090107c1eb18f9237e39a8c72))
+* **search:** set the daily search allowance from a server setting ([2900b73](https://github.com/sicap-pro/SICAP.ai/commit/2900b730d982c3b6f9f978e097ea1f1e329df5b3))
+
+
+### Bug Fixes
+
+* **limits:** check the daily limit for repeated pages and contracts ([a58f818](https://github.com/sicap-pro/SICAP.ai/commit/a58f8181fe7ae8a45322205901b2010c152a752d))
+* **limits:** check the daily limit for repeated pages and contracts ([66d6589](https://github.com/sicap-pro/SICAP.ai/commit/66d6589fb47b9238e1747c910450c3ff964e94e0))
+* **limits:** count MCP reads apart from the site's daily allowance ([72a9d40](https://github.com/sicap-pro/SICAP.ai/commit/72a9d4097229259fe1b3e6487ecaa0fdc86ffb2b))
+* **limits:** count MCP reads apart from the site's daily allowance ([2e98d93](https://github.com/sicap-pro/SICAP.ai/commit/2e98d93df8d7d71a7b90d2c7ea183f9696d028c4))
+* **limits:** offer the depth confirmation only when it can open the page ([be463bb](https://github.com/sicap-pro/SICAP.ai/commit/be463bb9be34025dd54fa4335bccfed017666489))
+* **limits:** offer the depth confirmation only when it can open the page ([406f371](https://github.com/sicap-pro/SICAP.ai/commit/406f37181c7452e32182b1c7c3b8a0526eba4bc8))
+
 ## [0.27.0](https://github.com/sicap-pro/SICAP.ai/compare/sicap-v0.26.0...sicap-v0.27.0) (2026-12-02)
 
 
