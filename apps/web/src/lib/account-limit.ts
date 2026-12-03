@@ -43,18 +43,21 @@ export type ReadDecision =
   { allowed: true; reservation: ReadReservation | null } | { allowed: false; reason: ReadDenial };
 
 /**
- * Rows an account may read per Bucharest day, from the `SEARCH_ROWS_DAY` server setting. Null
- * means no daily limit: the setting is absent or is not a positive whole number. Read on every
- * call and outside `lib/env.ts`, so a mistyped value never fails the build.
+ * A limit kept in a server setting. Null means no limit: the setting is absent or is not a
+ * positive whole number. Read on every call and outside `lib/env.ts`, so a mistyped value never
+ * fails the build.
  */
-export function dayRowsSetting(): number | null {
-  const raw = process.env.SEARCH_ROWS_DAY?.trim() ?? "";
+export function limitSetting(name: string): number | null {
+  const raw = process.env[name]?.trim() ?? "";
   if (!/^\d+$/.test(raw)) {
     return null;
   }
   const value = Number(raw);
   return value > 0 ? value : null;
 }
+
+/** Rows an account may read per Bucharest day, from the `SEARCH_ROWS_DAY` server setting. */
+export const dayRowsSetting = (): number | null => limitSetting("SEARCH_ROWS_DAY");
 
 /** A counted page asked for again within this time is served without being counted again. */
 export const REPEAT_MS = 300_000;
@@ -155,7 +158,7 @@ async function refund(
   }
 }
 
-async function writeLine(line: string): Promise<void> {
+export async function writeLine(line: string): Promise<void> {
   const log = new Logger();
   try {
     log.info(line);
@@ -165,7 +168,7 @@ async function writeLine(line: string): Promise<void> {
   }
 }
 
-async function logFailure(err: unknown): Promise<void> {
+export async function logFailure(err: unknown): Promise<void> {
   const log = new Logger();
   try {
     log.error("account_read.failed", { message: (err as Error).message });

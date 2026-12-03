@@ -1,9 +1,11 @@
 import type { ReadDenial } from "@/lib/account-limit";
 
-export type SearchNoticeReason = ReadDenial | "depth";
+export type SearchNoticeReason = ReadDenial | "depth" | "contracts";
 
 export const SEARCH_NOTICES: Record<SearchNoticeReason, string> = {
   day: "Ai atins limita zilnică de rezultate pentru contul tău. Poți căuta din nou de mâine. Pentru volume mai mari folosește API-ul SICAP.ai: https://api.sicap.ai/pricing",
+  contracts:
+    "Ai atins limita zilnică de contracte pentru contul tău. Poți deschide alte contracte de mâine. Pentru volume mai mari folosește API-ul SICAP.ai: https://api.sicap.ai/pricing",
   blocked: "Căutarea este suspendată pentru acest cont. Scrie-ne la contact@sicap.ai.",
   depth:
     "Căutarea afișează cel mult primele 1.000 de rezultate. Restrânge căutarea cu filtre (perioadă, autoritate, CPV) pentru a ajunge la restul.",
@@ -12,7 +14,7 @@ export const SEARCH_NOTICES: Record<SearchNoticeReason, string> = {
 // Splits the copy around URLs and e-mail addresses, which render as links.
 const LINK = /(https:\/\/\S+|[\w.-]+@[\w-]+(?:\.[\w-]+)+)/;
 
-/** Shown in place of the search results when a search is not run. */
+/** Shown in place of the search results or of a contract when a limit is reached. */
 export function SearchNotice({ reason }: { reason: SearchNoticeReason }) {
   const parts = SEARCH_NOTICES[reason].split(LINK);
   return (

@@ -123,6 +123,16 @@ ON CONFLICT (user_id) DO UPDATE SET day_rows = excluded.day_rows,
 
 Rollout: add `SEARCH_ROWS_DAY` to the hosting settings before the deploy. Without it nothing but the block flag is enforced.
 
+## Signed-in contract page limit
+
+`lib/contract-limit.ts` caps how many different contracts a signed-in account opens in one Bucharest calendar day on the three contract pages (`/licitatii/contract/[id]`, `/achizitii/contract/[id]`, `/achizitii-offline/contract/[id]`). The allowance is the `CONTRACTS_DAY` server setting, read like `SEARCH_ROWS_DAY`: its value is kept in the hosting settings only, and with no usable value there is no limit and views are only counted. Anonymous requests are not counted and not limited here.
+
+Each page wraps its content in `ContractGate` (`components/contract-gate.tsx`). The gate skips requests with no session cookie, reads the session, and calls `reserveContractView`. One `db.batch` deletes the account's contract marks from earlier days, inserts a mark for this contract (`${userId}:v:${day}:${hash}`, owner `${userId}:v`, `window_start` the day, `count` a random token of the request, `hash` the first 24 hex characters of SHA-256 over `<index>:<id>`), and adds one to the day counter (`${userId}:v:d:${day}`) only when the mark carries this request's token. A contract already marked today is shown again without being counted, also at the limit. A new contract is refused when the counter was already at the allowance: the count and the mark are taken back, `SearchNotice` is rendered in place of the contract, and the log line is `account_read ... kind=contract id=<index>:<id> n=0 via=page ... threshold=contracts action=block`. A counted view logs `n=1` with `nDay` the number of different contracts opened that day. Repeat views log nothing. The line is written in `after`.
+
+The gate runs when the page content renders. A full page load and a client-side navigation each count once; a router prefetch does not render the content, so it is not counted and returns no contract. A contract id that does not exist is counted like any other. The limiter fails open: a database error shows the contract and logs `account_read.failed`. `account_limit.blocked` does not apply to contract pages.
+
+Rollout: add `CONTRACTS_DAY` to the hosting settings before the deploy.
+
 ## OG images
 
 `/og/[id]/[token]?title=` renders the social preview image. The token is an HMAC over `{ id, title }` with `OG_SECRET` (`apps/web/src/utils/og.ts`), so the image shows only the title the page was built with. Tokens issued before the title was part of the signature cover the id alone; they still resolve and render a generic site title.

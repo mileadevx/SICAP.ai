@@ -24,7 +24,8 @@
     "ES_INDEX_SEARCH",
     "ES_API_KEY",
     "OPENAI_API_KEY",
-    "SEARCH_ROWS_DAY"
+    "SEARCH_ROWS_DAY",
+    "CONTRACTS_DAY"
   ],
   "tasks": {
     "build": {
