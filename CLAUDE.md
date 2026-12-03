@@ -85,7 +85,7 @@ The app queries four indices via `packages/api/src/es/`:
 
 ### Database Schema
 
-Located in `apps/web/src/db/schema.ts`. Better Auth tables: `user`, `session`, `account`, `verification`. MCP OAuth-provider tables: `oauthApplication`, `oauthAccessToken`, `oauthConsent`. MCP rate limiting and read counters: `mcp_rate_limit`. Per-account search limit overrides: `account_limit`.
+Located in `apps/web/src/db/schema.ts`. Better Auth tables: `user`, `session`, `account`, `verification`. MCP OAuth-provider tables: `oauthApplication`, `oauthAccessToken`, `oauthConsent`. MCP rate limiting and read counters: `mcp_rate_limit`. Per-account limit overrides: `account_limit` (`blocked`, `day_rows`, `list_results`, `contracts_day`). Monthly limit confirmations: `limit_grant`.
 
 ### API Package Pattern
 
@@ -106,11 +106,15 @@ Authenticated users query the procurement data from Claude and other agents via 
 
 ### Search limits
 
-Signed-in `/cauta` and paged list reads (firm, authority and CPV pages) are capped per account and Bucharest day in `lib/account-limit.ts`, failing open on database errors, through one entry point, `listAccess` in `lib/list-access.ts`. The allowance is the optional `SEARCH_ROWS_DAY` server setting (no setting, no limit); its value stays out of the repository, PRs, commits and issues. A plain search or a list is free on its first 5 pages of up to 20; filtered searches, later pages and larger pages are counted, once per page in five minutes. A search or list stops at the first 200 results when signed in and at 5 pages of 20 otherwise; a filtered `/cauta` needs sign-in (`isFilteredSearch`). Overrides and blocks live in `account_limit`. Deep dive: [`docs/architecture.md`](docs/architecture.md#signed-in-search-limits).
+Signed-in `/cauta` and paged list reads (firm, authority and CPV pages) are capped per account and Bucharest day in `lib/account-limit.ts`, failing open on database errors, through one entry point, `listAccess` in `lib/list-access.ts`. The allowance is the optional `SEARCH_ROWS_DAY` server setting (no setting, no limit); its value stays out of the repository, PRs, commits and issues. A plain search or a list is free on its first 5 pages of up to 20; filtered searches, later pages and larger pages are counted, once per page in five minutes. A search or list stops at the first 200 results when signed in (or the account's `list_results`) and at 5 pages of 20 otherwise; a filtered `/cauta` needs sign-in (`isFilteredSearch`). Overrides and blocks live in `account_limit`. Deep dive: [`docs/architecture.md`](docs/architecture.md#signed-in-search-limits).
 
 ### Contract page limit
 
 A signed-in account opens a limited number of different contracts per Bucharest day (`lib/contract-limit.ts`, `ContractGate` on the three contract pages). The allowance is the optional `CONTRACTS_DAY` server setting; its value stays out of the repository, PRs, commits and issues. Deep dive: [`docs/architecture.md`](docs/architecture.md#signed-in-contract-page-limit).
+
+### Limit screen
+
+The daily rows, the depth and the daily contracts render `LimitScreen` (`components/limit-screen.tsx`) in place of the content; a block and the sign-in prompt keep `SearchNotice`. The screen never shows a limit value. Once a Bucharest month per kind, an account can confirm it is not a robot and not a commercial user (`POST /api/limits/confirm`, a `limit_grant` row), which doubles that limit for the rest of the day; for depth, only for the one list. A contact form posts to `POST /api/limits/contact`. Deep dive: [`docs/architecture.md`](docs/architecture.md#limit-screen-and-monthly-confirmation).
 
 ### Environment Variables
 

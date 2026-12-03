@@ -23,7 +23,14 @@ vi.mock("next-axiom", () => ({
 
 vi.mock("@/db/schema", () => ({
   mcpRateLimit: { id: "id", userId: "user_id", windowStart: "window_start", count: "count" },
-  accountLimit: { userId: "user_id", blocked: "blocked", dayRows: "day_rows" },
+  accountLimit: {
+    userId: "user_id",
+    blocked: "blocked",
+    dayRows: "day_rows",
+    listResults: "list_results",
+    contractsDay: "contracts_day",
+  },
+  limitGrant: { id: "id", day: "day", scope: "scope" },
   db: {
     insert: () => ({
       values: (v: InsertCall) => {
@@ -41,6 +48,7 @@ vi.mock("@/db/schema", () => ({
         return { kind: "delete" };
       },
     }),
+    select: () => ({ from: () => ({ where: () => ({ kind: "select" }) }) }),
     batch: async (statements: unknown[]) => {
       hoisted.batches.push(statements.length);
       if (hoisted.batchFails) {
@@ -73,12 +81,24 @@ const view = (over: Partial<ContractView> = {}): ContractView => ({
 });
 
 // What the batch returns: the prune, the mark (a row when this request made it, none when the
-// contract was already opened today), then the day counter after the addition.
-const batch = (s: { repeat?: boolean; opened: number }) => [
+// contract was already opened today), the day counter after the addition, the override row and
+// the contracts grant for this month.
+const batch = (s: {
+  repeat?: boolean;
+  opened: number;
+  contractsDay?: number | null;
+  grantDay?: number;
+}) => [
   {},
   s.repeat ? [] : [{ count: 7 }],
   [{ count: s.opened }],
+  s.contractsDay === undefined
+    ? []
+    : [{ blocked: false, dayRows: null, listResults: null, contractsDay: s.contractsDay }],
+  s.grantDay === undefined ? [] : [{ day: s.grantDay, scope: null }],
 ];
+
+const CONTRACTS_LIMIT = { kind: "contracts", confirmable: true, scope: null };
 
 beforeEach(() => {
   hoisted.insertCalls.length = 0;
@@ -113,7 +133,7 @@ describe("reserveContractView", () => {
       allowed: true,
       line: "account_read site=sicap.ai userId=u1 plan= kind=contract id=licitatii%3A100420420 n=1 via=page ip=81.196.28.146 nDay=12 n10m=0 threshold=- action=log",
     });
-    expect(hoisted.batches).toEqual([3]);
+    expect(hoisted.batches).toEqual([5]);
     expect(hoisted.deletes).toBe(1);
     const [mark, counter] = hoisted.insertCalls;
     expect(mark).toMatchObject({ userId: "u1:v", windowStart: DAY });
@@ -140,7 +160,8 @@ describe("reserveContractView", () => {
     expect(decision.allowed).toBe(false);
     expect(decision.line).toContain(` n=0 via=page ip=81.196.28.146 nDay=${LIMIT} `);
     expect(decision.line).toMatch(/ threshold=contracts action=block$/);
-    expect(hoisted.batches).toEqual([3, 2]);
+    expect(decision.allowed === false && decision.limit).toEqual(CONTRACTS_LIMIT);
+    expect(hoisted.batches).toEqual([5, 2]);
     expect(hoisted.insertCalls[2]).toMatchObject({ id: `u1:v:d:${DAY}`, count: -1 });
     expect(hoisted.deletes).toBe(2);
   });
@@ -148,7 +169,7 @@ describe("reserveContractView", () => {
   it("shows a contract already opened today, also at the limit, and logs nothing", async () => {
     hoisted.batchResults = [batch({ repeat: true, opened: LIMIT })];
     await expect(reserveContractView(view())).resolves.toEqual({ allowed: true, line: null });
-    expect(hoisted.batches).toEqual([3]);
+    expect(hoisted.batches).toEqual([5]);
   });
 
   it("refuses a repeat while the counter is past the limit", async () => {
@@ -158,7 +179,7 @@ describe("reserveContractView", () => {
     expect(decision.allowed).toBe(false);
     expect(decision.line).toContain(` n=0 via=page ip=81.196.28.146 nDay=${LIMIT + 1} `);
     // Nothing was counted, so nothing is taken back.
-    expect(hoisted.batches).toEqual([3]);
+    expect(hoisted.batches).toHaveLength(1);
   });
 
   it("shows a repeat without the setting whatever the counter says", async () => {
@@ -173,6 +194,31 @@ describe("reserveContractView", () => {
     const decision = await reserveContractView(view());
     expect(decision.allowed).toBe(true);
     expect(decision.line).toContain(" nDay=100000 ");
+  });
+
+  it("uses the account's own allowance in place of the setting", async () => {
+    hoisted.batchResults = [batch({ opened: LIMIT + 10, contractsDay: 100 })];
+    await expect(reserveContractView(view())).resolves.toMatchObject({ allowed: true });
+    hoisted.batchResults = [batch({ opened: 6, contractsDay: 5 })];
+    await expect(reserveContractView(view())).resolves.toMatchObject({ allowed: false });
+    vi.stubEnv("CONTRACTS_DAY", "");
+    hoisted.batchResults = [batch({ opened: 1, contractsDay: 0 })];
+    await expect(reserveContractView(view())).resolves.toMatchObject({ allowed: false });
+  });
+
+  it("doubles the limit on the day of a grant only", async () => {
+    hoisted.batchResults = [batch({ opened: LIMIT + 5, grantDay: DAY })];
+    await expect(reserveContractView(view())).resolves.toMatchObject({ allowed: true });
+    hoisted.batchResults = [batch({ opened: 2 * LIMIT + 1, grantDay: DAY })];
+    await expect(reserveContractView(view())).resolves.toMatchObject({
+      allowed: false,
+      limit: { ...CONTRACTS_LIMIT, confirmable: false },
+    });
+    hoisted.batchResults = [batch({ opened: LIMIT + 5, grantDay: DAY - 1 })];
+    await expect(reserveContractView(view())).resolves.toMatchObject({
+      allowed: false,
+      limit: { ...CONTRACTS_LIMIT, confirmable: false },
+    });
   });
 
   it("fails open", async () => {

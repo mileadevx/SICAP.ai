@@ -6,7 +6,7 @@ import { requestIp } from "@/lib/account-read";
 import { auth } from "@/lib/auth";
 import { type ContractIndex, logContractView, reserveContractView } from "@/lib/contract-limit";
 
-import { SearchNotice } from "./search-notice";
+import { LimitScreen } from "./limit-screen";
 
 interface ContractGateProps {
   index: ContractIndex;
@@ -15,8 +15,8 @@ interface ContractGateProps {
 }
 
 /**
- * Counts the contract page for a signed-in account and shows a notice in place of the contract
- * once the account is at its daily limit. Anonymous requests pass straight through.
+ * Counts the contract page for a signed-in account and shows the limit screen in place of the
+ * contract once the account is at its daily limit. Anonymous requests pass straight through.
  */
 export async function ContractGate({ index, id, children }: ContractGateProps) {
   let userId: string | null = null;
@@ -38,7 +38,7 @@ export async function ContractGate({ index, id, children }: ContractGateProps) {
     const decision = await reserveContractView({ userId, ip, index, id });
     after(() => logContractView(decision));
     if (!decision.allowed) {
-      return <SearchNotice reason="contracts" />;
+      return <LimitScreen limit={decision.limit} />;
     }
   }
   return children;

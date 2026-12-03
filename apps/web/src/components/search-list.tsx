@@ -9,6 +9,7 @@ import { Pagination } from "./pagination";
 import { PerPage } from "./per-page";
 import { FilterDetails } from "./filter-details";
 import { CSVDownload } from "./csv-download";
+import { LimitScreen } from "./limit-screen";
 import { SearchNotice } from "./search-notice";
 
 export interface SearchParams {
@@ -77,6 +78,9 @@ export async function SearchList({ searchParams }: SearchListProps) {
     request: { query, filters },
     count: queryOk,
   });
+  if (access.limit) {
+    return <LimitScreen limit={access.limit} />;
+  }
   if (access.notice) {
     return <SearchNotice reason={access.notice} />;
   }

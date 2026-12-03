@@ -12,6 +12,7 @@ import { Pagination } from "./pagination";
 import { Chart } from "./chart";
 import { PerPage } from "./per-page";
 import { CSVDownload } from "./csv-download";
+import { LimitScreen } from "./limit-screen";
 import { SearchNotice } from "./search-notice";
 
 interface CompanyLicitatiiProps {
@@ -29,6 +30,9 @@ export async function CompanyLicitatii({ id, slug, searchParams }: CompanyLicita
     via: "page",
     request: { query: "", filters: { list: `licitatii/${slug}/${id}` } },
   });
+  if (access.limit) {
+    return <LimitScreen limit={access.limit} />;
+  }
   if (access.notice) {
     return <SearchNotice reason={access.notice} />;
   }

@@ -14,6 +14,7 @@ import { Pagination } from "./pagination";
 import { Chart } from "./chart";
 import { PerPage } from "./per-page";
 import { CSVDownload } from "./csv-download";
+import { LimitScreen } from "./limit-screen";
 import { SearchNotice } from "./search-notice";
 import { HartaFirmelorLink } from "./harta-firmelor-link";
 
@@ -32,6 +33,9 @@ export async function CompanyAchizitii({ id, slug, searchParams }: CompanyAchizi
     via: "page",
     request: { query: "", filters: { list: `achizitii/${slug}/${id}` } },
   });
+  if (access.limit) {
+    return <LimitScreen limit={access.limit} />;
+  }
   if (access.notice) {
     return <SearchNotice reason={access.notice} />;
   }

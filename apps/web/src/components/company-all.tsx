@@ -23,6 +23,7 @@ import { CSVDownload } from "./csv-download";
 import { TopAuthorities } from "./top-authorities";
 import { ShareMethodologyTooltip } from "./share-methodology-tooltip";
 import { HartaFirmelorCard } from "./harta-firmelor-card";
+import { LimitScreen } from "./limit-screen";
 import { SearchNotice } from "./search-notice";
 
 interface CompanyAllProps {
@@ -39,6 +40,9 @@ export async function CompanyAll({ nationalId, searchParams }: CompanyAllProps) 
     via: "page",
     request: { query: "", filters: { list: `firma/${nationalId}` } },
   });
+  if (access.limit) {
+    return <LimitScreen limit={access.limit} />;
+  }
   if (access.notice) {
     return <SearchNotice reason={access.notice} />;
   }

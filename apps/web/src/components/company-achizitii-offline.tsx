@@ -13,6 +13,7 @@ import { Pagination } from "./pagination";
 import { Chart } from "./chart";
 import { PerPage } from "./per-page";
 import { CSVDownload } from "./csv-download";
+import { LimitScreen } from "./limit-screen";
 import { SearchNotice } from "./search-notice";
 
 interface CompanyAchizitiiOfflineProps {
@@ -36,6 +37,9 @@ export async function CompanyAchizitiiOffline({
     // `isFiscal` changes which supplier the id names, so it is part of the list key.
     request: { query: "", filters: { list: `achizitii-offline/${slug}/${id}`, isFiscal } },
   });
+  if (access.limit) {
+    return <LimitScreen limit={access.limit} />;
+  }
   if (access.notice) {
     return <SearchNotice reason={access.notice} />;
   }

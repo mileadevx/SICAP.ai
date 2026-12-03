@@ -22,6 +22,13 @@
       "when": 1796230309658,
       "tag": "0002_curvy_korath",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1796322403097,
+      "tag": "0003_silly_the_phantom",
+      "breakpoints": true
     }
   ]
 }

@@ -5,6 +5,7 @@ import type { SearchNoticeReason } from "@/components/search-notice";
 import { type ReadReservation, reserveAccountRead, settleAccountRead } from "@/lib/account-limit";
 import { type AccountReadVia, listRequestId, requestIp } from "@/lib/account-read";
 import { auth } from "@/lib/auth";
+import { checkDepth, type LimitReached } from "@/lib/limit-grant";
 import { isDepthOk, isFreeSearch, listPerPage, parsePage, parsePerPage } from "@/utils/params";
 
 type RawParam = string | string[] | number | undefined | null;
@@ -30,6 +31,8 @@ export interface ListAccess {
   signedIn: boolean;
   /** Render `<SearchNotice reason={notice} />` in place of the list and run no query. */
   notice: SearchNoticeReason | null;
+  /** Render `<LimitScreen limit={limit} />` in place of the list and run no query. */
+  limit: LimitReached | null;
   /**
    * Settles the signed-in reservation with the number of items the query returns, or refunds all
    * of it when the query throws. Call it with the query promise before awaiting that promise. A
@@ -59,20 +62,30 @@ async function viewer(): Promise<{ userId: string; ip: string } | null> {
 /**
  * Decides what a search or a paged list may show to this viewer, and reserves the rows of a
  * signed-in read in the daily counter. Past the depth a viewer may open, or when the limiter
- * denies the read, `notice` is set and the caller renders it in place of the list.
+ * denies the read, `notice` or `limit` is set and the caller renders it in place of the list.
  */
 export async function listAccess(input: ListAccessInput): Promise<ListAccess> {
   const page = parsePage(input.page);
   const account = await viewer();
   const signedIn = account !== null;
   const perPage = listPerPage(parsePerPage(input.perPage), signedIn);
-  const base = { page, perPage, signedIn };
+  const base = { page, perPage, signedIn, settle: noSettle };
 
-  if (!isDepthOk(page, perPage, signedIn)) {
-    return { ...base, notice: signedIn ? "depth" : "signin", settle: noSettle };
+  if (!account) {
+    return { ...base, notice: isDepthOk(page, perPage, false) ? null : "signin", limit: null };
   }
-  if (!account || input.count === false) {
-    return { ...base, notice: null, settle: noSettle };
+
+  // The list key ignores the page and its size, so a depth grant covers every page of the list.
+  const scope = listRequestId({ ...input.request, page: 0, perPage: 0 });
+  const results = page * perPage;
+  if (!isDepthOk(page, perPage, true)) {
+    const limit = await checkDepth({ userId: account.userId, scope, results });
+    if (limit) {
+      return { ...base, notice: null, limit };
+    }
+  }
+  if (input.count === false) {
+    return { ...base, notice: null, limit: null };
   }
 
   // The limiter fails open, so it never breaks the page.
@@ -84,18 +97,22 @@ export async function listAccess(input: ListAccessInput): Promise<ListAccess> {
     via: input.via,
     rows: perPage,
     free: isFreeSearch({ page, perPage, filtered: input.filtered }),
+    depth: { results, scope },
   });
   if (!decision.allowed) {
-    return { ...base, notice: decision.reason, settle: noSettle };
+    return decision.reason === "blocked"
+      ? { ...base, notice: "blocked", limit: null }
+      : { ...base, notice: null, limit: decision.limit };
   }
   const reservation: ReadReservation | null = decision.reservation;
   if (!reservation) {
-    return { ...base, notice: null, settle: noSettle };
+    return { ...base, notice: null, limit: null };
   }
 
   return {
     ...base,
     notice: null,
+    limit: null,
     // Registered as a promise before the query is awaited, so the reservation is settled even
     // when the client disconnects mid-request. A failed query refunds all of it. A free read
     // holds no rows and settles to its log line.
