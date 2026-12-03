@@ -1,12 +1,22 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// The index names are read from the environment when `@sicap/api` loads.
+vi.hoisted(() => {
+  process.env.NEXT_PUBLIC_ES_INDEX_PUBLIC = "idx-public";
+  process.env.NEXT_PUBLIC_ES_INDEX_DIRECT = "idx-direct";
+  process.env.NEXT_PUBLIC_ES_INDEX_OFFLINE = "idx-offline";
+});
 
 import {
+  ANON_PAGE_SIZE,
   hasDisallowedSegmentChars,
   hasFilterValue,
   isDepthOk,
+  isFilteredSearch,
   isFreeSearch,
   isQueryLengthOk,
   lastValue,
+  listPerPage,
   parsePage,
   parsePerPage,
 } from "./params";
@@ -58,13 +68,63 @@ describe("isQueryLengthOk", () => {
   });
 });
 
+describe("listPerPage", () => {
+  it("keeps the asked size when signed in and forces the anonymous size otherwise", () => {
+    expect(listPerPage(100, true)).toBe(100);
+    expect(listPerPage(10, true)).toBe(10);
+    expect(listPerPage(100, false)).toBe(ANON_PAGE_SIZE);
+    expect(listPerPage(10, false)).toBe(20);
+  });
+});
+
 describe("isDepthOk", () => {
-  it("allows pages up to the first 1,000 results", () => {
-    expect(isDepthOk(1, 100)).toBe(true);
-    expect(isDepthOk(10, 100)).toBe(true);
-    expect(isDepthOk(11, 100)).toBe(false);
-    expect(isDepthOk(50, 20)).toBe(true);
-    expect(isDepthOk(51, 20)).toBe(false);
+  it("allows a signed-in viewer the first 200 results", () => {
+    expect(isDepthOk(1, 100, true)).toBe(true);
+    expect(isDepthOk(2, 100, true)).toBe(true);
+    expect(isDepthOk(3, 100, true)).toBe(false);
+    expect(isDepthOk(10, 20, true)).toBe(true);
+    expect(isDepthOk(11, 20, true)).toBe(false);
+    expect(isDepthOk(4, 50, true)).toBe(true);
+    expect(isDepthOk(5, 50, true)).toBe(false);
+  });
+  it("allows an anonymous viewer five pages of 20", () => {
+    expect(isDepthOk(1, 20, false)).toBe(true);
+    expect(isDepthOk(5, 20, false)).toBe(true);
+    expect(isDepthOk(6, 20, false)).toBe(false);
+    expect(isDepthOk(1, 100, false)).toBe(false);
+  });
+});
+
+describe("isFilteredSearch", () => {
+  it("is false for words only, blank filters and every index", () => {
+    expect(isFilteredSearch({})).toBe(false);
+    expect(isFilteredSearch({ dateFrom: "", supplier: "  ", euFunds: "false" })).toBe(false);
+    expect(isFilteredSearch({ db: ["idx-public", "idx-direct", "idx-offline"] })).toBe(false);
+    expect(isFilteredSearch({ db: "idx-public,idx-direct,idx-offline" })).toBe(false);
+    expect(isFilteredSearch({ db: "unknown" })).toBe(false);
+  });
+  it("is true for any set filter", () => {
+    for (const key of [
+      "dateFrom",
+      "dateTo",
+      "cpv",
+      "valueFrom",
+      "valueTo",
+      "authority",
+      "localityAuthority",
+      "countyAuthority",
+      "supplier",
+      "localitySupplier",
+      "countySupplier",
+    ]) {
+      expect(isFilteredSearch({ [key]: "x" })).toBe(true);
+    }
+    expect(isFilteredSearch({ cpv: ["", "45000000"] })).toBe(true);
+  });
+  it("is true for EU funds and for a choice of fewer indexes", () => {
+    expect(isFilteredSearch({ euFunds: "true" })).toBe(true);
+    expect(isFilteredSearch({ db: "idx-public" })).toBe(true);
+    expect(isFilteredSearch({ db: ["idx-public", "idx-direct"] })).toBe(true);
   });
 });
 

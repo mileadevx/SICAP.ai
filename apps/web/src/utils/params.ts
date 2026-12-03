@@ -1,8 +1,14 @@
+import { normalizeIndexes } from "@sicap/api";
+
 export const DEFAULT_PER_PAGE = 20;
 export const MAX_PER_PAGE = 100;
 export const MAX_QUERY_LENGTH = 2000;
-/** Deepest result a search can page to. Narrower filters reach the rest. */
-export const MAX_SEARCH_DEPTH = 1000;
+/** Deepest result a signed-in search or list can page to. Narrower filters reach the rest. */
+export const SIGNED_IN_DEPTH = 200;
+/** Pages a visitor who is not signed in can open in a search or a list. */
+export const ANON_PAGES = 5;
+/** Page size for a visitor who is not signed in, whatever `perPage` asks for. */
+export const ANON_PAGE_SIZE = 20;
 
 type ParamValue = string | string[] | number | undefined | null;
 
@@ -40,9 +46,21 @@ export function isQueryLengthOk(query: string | undefined): boolean {
   return (query ?? "").length <= MAX_QUERY_LENGTH;
 }
 
-/** True when the page lies within the first `MAX_SEARCH_DEPTH` results. */
-export function isDepthOk(page: number, perPage: number): boolean {
-  return page * perPage <= MAX_SEARCH_DEPTH;
+/** The page size a list is served at: the asked size when signed in, `ANON_PAGE_SIZE` otherwise. */
+export function listPerPage(perPage: number, signedIn: boolean): number {
+  return signedIn ? perPage : ANON_PAGE_SIZE;
+}
+
+/**
+ * True when the page lies within what the viewer may open: the first `SIGNED_IN_DEPTH` results
+ * when signed in, the first `ANON_PAGES` pages of `ANON_PAGE_SIZE` otherwise. Pass the page size
+ * from `listPerPage`.
+ */
+export function isDepthOk(page: number, perPage: number, signedIn: boolean): boolean {
+  if (signedIn) {
+    return page * perPage <= SIGNED_IN_DEPTH;
+  }
+  return page <= ANON_PAGES && perPage <= ANON_PAGE_SIZE;
 }
 
 /** Pages of a plain search, at up to this page size, that do not use the daily allowance. */
@@ -66,6 +84,41 @@ export function isFreeSearch(search: {
 /** True when any of the filter values is set. Blank strings do not count. */
 export function hasFilterValue(values: readonly (string | undefined | null)[]): boolean {
   return values.some((value) => typeof value === "string" && value.trim() !== "");
+}
+
+/** Search keys that narrow the results when set to a non-blank value. */
+export const SEARCH_FILTER_KEYS = [
+  "dateFrom",
+  "dateTo",
+  "cpv",
+  "valueFrom",
+  "valueTo",
+  "authority",
+  "localityAuthority",
+  "countyAuthority",
+  "supplier",
+  "localitySupplier",
+  "countySupplier",
+] as const;
+
+type SearchFilterInput = Partial<
+  Record<(typeof SEARCH_FILTER_KEYS)[number] | "euFunds" | "db", ParamValue>
+>;
+
+/**
+ * True when a `/cauta` request narrows the results beyond the words: a non-blank filter value,
+ * `euFunds=true`, or a `db` choice of fewer than all indexes. It decides both the sign-in
+ * redirect and whether a signed-in search is counted.
+ */
+export function isFilteredSearch(params: SearchFilterInput): boolean {
+  const db = params.db as string | string[] | undefined | null;
+  return (
+    lastValue(params.euFunds as string | string[] | undefined) === "true" ||
+    normalizeIndexes(db).length < normalizeIndexes(undefined).length ||
+    hasFilterValue(
+      SEARCH_FILTER_KEYS.map((key) => lastValue(params[key] as string | string[] | undefined)),
+    )
+  );
 }
 
 const DISALLOWED_SEGMENT_CHARS = /['"<>]/;

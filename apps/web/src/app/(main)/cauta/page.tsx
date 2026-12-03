@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { headers } from "next/headers";
 
 import { SearchList, type SearchParams } from "@/components";
-import { checkSearchTerms } from "@/utils";
+import { isFilteredSearch } from "@/utils/params";
 import { auth } from "@/lib/auth";
 
 export const maxDuration = 30;
@@ -24,7 +24,8 @@ export async function generateMetadata({ searchParams }: PageProps) {
 export default async function Page({ searchParams }: PageProps) {
   const session = await auth.api.getSession({ headers: await headers() }).catch(() => null);
 
-  if (!session?.user && !checkSearchTerms(await searchParams)) {
+  // Filtered searches need an account. Plain searches are open, up to the anonymous depth.
+  if (!session?.user && isFilteredSearch(await searchParams)) {
     redirect("/autentificare");
   }
 
