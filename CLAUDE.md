@@ -108,6 +108,10 @@ Authenticated users query the procurement data from Claude and other agents via 
 
 Signed-in `/cauta` reads are capped per account and Bucharest day in `lib/account-limit.ts`, failing open on database errors. The allowance is the optional `SEARCH_ROWS_DAY` server setting (no setting, no limit); its value stays out of the repository, PRs, commits and issues. A plain search is free on its first 5 pages of up to 20; filtered searches, later pages and larger pages are counted, once per page in five minutes. Every search stops at the first 1,000 results. Overrides and blocks live in `account_limit`. Deep dive: [`docs/architecture.md`](docs/architecture.md#signed-in-search-limits).
 
+### Contract page limit
+
+A signed-in account opens a limited number of different contracts per Bucharest day (`lib/contract-limit.ts`, `ContractGate` on the three contract pages). The allowance is the optional `CONTRACTS_DAY` server setting; its value stays out of the repository, PRs, commits and issues. Deep dive: [`docs/architecture.md`](docs/architecture.md#signed-in-contract-page-limit).
+
 ### Environment Variables
 
 Required in `.env`:
@@ -119,6 +123,7 @@ Required in `.env`:
 
 Optional:
 - `SEARCH_ROWS_DAY` - Daily search rows per signed-in account; absent means no limit
+- `CONTRACTS_DAY` - Different contract pages per signed-in account per day; absent means no limit
 
 ## Code Conventions
 

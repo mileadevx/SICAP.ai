@@ -2,6 +2,7 @@ import { hasDisallowedSegmentChars } from "@/utils/params";
 import { Suspense } from "react";
 import { connection } from "next/server";
 
+import { ContractGate } from "@/components/contract-gate";
 import { ContractAchizitii } from "@/components/contract-achizitii";
 import { getCachedContractAchizitii } from "@/lib/cached-queries";
 import { generateOpenGraph } from "@/utils/og";
@@ -52,7 +53,11 @@ async function PageContent({ params }: { params: Promise<{ id: string }> }) {
   if (hasDisallowedSegmentChars(id)) {
     notFound();
   }
-  return <ContractAchizitii id={id} />;
+  return (
+    <ContractGate index="achizitii" id={id}>
+      <ContractAchizitii id={id} />
+    </ContractGate>
+  );
 }
 
 export default function Page(props: PageProps) {
