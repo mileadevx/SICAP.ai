@@ -159,8 +159,8 @@ export const accountLimit = sqliteTable("account_limit", {
     .primaryKey()
     .references(() => user.id, { onDelete: "cascade" }),
   blocked: integer("blocked", { mode: "boolean" }).notNull().default(false),
-  dayRows: integer("day_rows"), // replaces ACCOUNT_DAY_ROWS for this account
-  tenMinRows: integer("ten_min_rows"), // replaces ACCOUNT_TEN_MIN_ROWS for this account
+  dayRows: integer("day_rows"), // replaces the SEARCH_ROWS_DAY setting for this account
+  tenMinRows: integer("ten_min_rows"), // no longer read
   note: text("note"),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }),
 });

@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-type InsertCall = { id: string; userId: string; windowStart: number; count: number };
+type InsertCall = { id: string; userId: string; windowStart: number; count: unknown };
 
 const hoisted = vi.hoisted(() => ({
   insertCalls: [] as InsertCall[],
+  deletes: 0,
   batches: [] as number[],
   batchResult: [] as unknown[],
   batchFails: false,
@@ -21,18 +22,23 @@ vi.mock("next-axiom", () => ({
 }));
 
 vi.mock("@/db/schema", () => ({
-  mcpRateLimit: { id: "id", count: "count" },
-  accountLimit: {
-    userId: "user_id",
-    blocked: "blocked",
-    dayRows: "day_rows",
-    tenMinRows: "ten_min_rows",
-  },
+  mcpRateLimit: { id: "id", userId: "user_id", windowStart: "window_start", count: "count" },
+  accountLimit: { userId: "user_id", blocked: "blocked", dayRows: "day_rows" },
   db: {
     insert: () => ({
       values: (v: InsertCall) => {
         hoisted.insertCalls.push(v);
-        return { onConflictDoUpdate: () => ({ returning: () => ({ kind: "insert" }) }) };
+        const returning = () => ({ kind: "insert" });
+        return {
+          onConflictDoUpdate: () => ({ returning }),
+          onConflictDoNothing: () => ({ returning }),
+        };
+      },
+    }),
+    delete: () => ({
+      where: () => {
+        hoisted.deletes += 1;
+        return { kind: "delete" };
       },
     }),
     select: () => ({ from: () => ({ where: () => ({ kind: "select" }) }) }),
@@ -47,7 +53,7 @@ vi.mock("@/db/schema", () => ({
 }));
 
 import {
-  ipKey,
+  dayRowsSetting,
   type ReadRequest,
   type ReadReservation,
   reserveAccountRead,
@@ -58,6 +64,8 @@ const NOW = Date.parse("2026-11-23T18:30:15Z");
 const DAY = 20261123;
 const BUCKET = Math.floor(NOW / 600_000);
 const IP = "81.196.28.146";
+// A test value. The real one is a server setting and is not written in this repository.
+const LIMIT = 1000;
 
 const request = (over: Partial<ReadRequest> = {}): ReadRequest => ({
   userId: "u1",
@@ -70,54 +78,47 @@ const request = (over: Partial<ReadRequest> = {}): ReadRequest => ({
   ...over,
 });
 
-// What the reserve batch returns: account day and bucket after this request's addition, the
-// account's previous bucket, the override row, then the same three counters for the IP.
-// A row that does not exist yet reads as an empty list.
-const state = (s: {
+type Override = { blocked?: boolean; dayRows?: number | null };
+const overrideRows = (o: Override | undefined) =>
+  o === undefined ? [] : [{ blocked: false, dayRows: null, ...o }];
+const counter = (count: number | undefined) => (count === undefined ? [] : [{ count }]);
+
+// What the batch of a counted read returns: the prune, the page claim (a row when this request
+// took it, none for a repeat), the day counter and the ten-minute bucket after the addition,
+// the previous bucket, then the override row.
+const counted = (s: {
+  repeat?: boolean;
   day?: number;
   bucket?: number;
   prev?: number;
-  override?: { blocked?: boolean; dayRows?: number | null; tenMinRows?: number | null };
-  ip?: boolean;
-  ipDay?: number;
-  ipBucket?: number;
-  ipPrev?: number;
-}) => {
-  const account = [
-    [{ count: s.day ?? 100 }],
-    [{ count: s.bucket ?? 100 }],
-    s.prev === undefined ? [] : [{ count: s.prev }],
-    s.override === undefined
-      ? []
-      : [{ blocked: false, dayRows: null, tenMinRows: null, ...s.override }],
-  ];
-  if (s.ip === false) {
-    return account;
-  }
-  return [
-    ...account,
-    [{ count: s.ipDay ?? 100 }],
-    [{ count: s.ipBucket ?? 100 }],
-    s.ipPrev === undefined ? [] : [{ count: s.ipPrev }],
-  ];
-};
+  override?: Override;
+}) => [
+  {},
+  s.repeat ? [] : [{ windowStart: NOW }],
+  [{ count: s.day ?? 100 }],
+  [{ count: s.bucket ?? 100 }],
+  counter(s.prev),
+  overrideRows(s.override),
+];
 
-const accountRow = (key: "day" | "bucket", count: number): InsertCall =>
-  key === "day"
-    ? { id: `u1:r:d:${DAY}`, userId: "u1", windowStart: DAY, count }
-    : { id: `u1:r:t:${BUCKET}`, userId: "u1", windowStart: BUCKET, count };
+// What the batch of a free read returns: the three counters as they are, then the override row.
+const free = (s: { day?: number; bucket?: number; prev?: number; override?: Override }) => [
+  counter(s.day),
+  counter(s.bucket),
+  counter(s.prev),
+  overrideRows(s.override),
+];
 
-const ipRow = (key: "day" | "bucket", count: number): InsertCall =>
-  key === "day"
-    ? { id: `ip:${IP}:r:d:${DAY}`, userId: `ip:${IP}`, windowStart: DAY, count }
-    : { id: `ip:${IP}:r:t:${BUCKET}`, userId: `ip:${IP}`, windowStart: BUCKET, count };
+const dayRow = { id: `u1:r:d:${DAY}`, userId: "u1", windowStart: DAY };
+const bucketRow = { id: `u1:r:t:${BUCKET}`, userId: "u1", windowStart: BUCKET };
+const pageRow = { id: "u1:p:abc", userId: "u1:p", windowStart: NOW };
 
 const reservation = (over: Partial<ReadReservation> = {}): ReadReservation => ({
   request: request(),
-  ipKey: IP,
-  ipExempt: false,
   day: DAY,
   bucket: BUCKET,
+  held: 100,
+  claim: 7,
   nDay: 500,
   n10m: 300,
   ...over,
@@ -125,110 +126,139 @@ const reservation = (over: Partial<ReadReservation> = {}): ReadReservation => ({
 
 beforeEach(() => {
   hoisted.insertCalls.length = 0;
+  hoisted.deletes = 0;
   hoisted.batches.length = 0;
   hoisted.batchResult = [];
   hoisted.batchFails = false;
   hoisted.info.mockClear();
   hoisted.error.mockClear();
+  vi.stubEnv("SEARCH_ROWS_DAY", String(LIMIT));
 });
 
-describe("reserveAccountRead", () => {
-  it("allows under the limits", async () => {
-    hoisted.batchResult = state({ ip: false });
-    const decision = await reserveAccountRead(request({ ip: null }));
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+describe("dayRowsSetting", () => {
+  it("reads a positive whole number", () => {
+    expect(dayRowsSetting()).toBe(LIMIT);
+    vi.stubEnv("SEARCH_ROWS_DAY", " 250 ");
+    expect(dayRowsSetting()).toBe(250);
+  });
+
+  it("is null without a usable value", () => {
+    for (const value of ["", "0", "-5", "12.5", "1e3", "many"]) {
+      vi.stubEnv("SEARCH_ROWS_DAY", value);
+      expect(dayRowsSetting()).toBeNull();
+    }
+    vi.unstubAllEnvs();
+    delete process.env.SEARCH_ROWS_DAY;
+    expect(dayRowsSetting()).toBeNull();
+  });
+});
+
+describe("reserveAccountRead, counted read", () => {
+  it("allows under the limit and holds the rows", async () => {
+    hoisted.batchResult = counted({});
+    const decision = await reserveAccountRead(request());
     expect(decision).toEqual({
       allowed: true,
       reservation: {
-        request: request({ ip: null }),
-        ipKey: null,
-        ipExempt: false,
+        request: request(),
         day: DAY,
         bucket: BUCKET,
+        held: 100,
+        claim: expect.any(Number),
         nDay: 100,
         n10m: 100,
       },
     });
-    expect(hoisted.batches).toEqual([4]);
-    expect(hoisted.insertCalls).toEqual([accountRow("day", 100), accountRow("bucket", 100)]);
-
-    hoisted.insertCalls.length = 0;
-    hoisted.batches.length = 0;
-    hoisted.batchResult = state({});
-    const withIp = await reserveAccountRead(request());
-    expect(withIp.allowed).toBe(true);
-    expect(hoisted.batches).toEqual([7]);
-    expect(hoisted.insertCalls).toEqual([
-      accountRow("day", 100),
-      accountRow("bucket", 100),
-      ipRow("day", 100),
-      ipRow("bucket", 100),
-    ]);
+    expect(hoisted.batches).toEqual([6]);
+    expect(hoisted.insertCalls[0]).toMatchObject(pageRow);
+    // The page mark carries the token the reservation keeps.
+    expect(decision.allowed && decision.reservation?.claim).toBe(hoisted.insertCalls[0]?.count);
+    expect(hoisted.insertCalls[0]?.count).toBeGreaterThan(0);
+    expect(hoisted.insertCalls.slice(1)).toMatchObject([dayRow, bucketRow]);
+    expect(hoisted.deletes).toBe(1);
     expect(hoisted.info).not.toHaveBeenCalled();
   });
 
   it("allows the page that crosses the limit", async () => {
-    hoisted.batchResult = state({ day: 3099 });
+    hoisted.batchResult = counted({ day: LIMIT + 99 });
     const decision = await reserveAccountRead(request());
     expect(decision.allowed).toBe(true);
   });
 
   it("denies when the counter was already at the limit", async () => {
-    hoisted.batchResult = state({ day: 3100, bucket: 140 });
+    hoisted.batchResult = counted({ day: LIMIT + 100, bucket: 140 });
     const decision = await reserveAccountRead(request());
     expect(decision).toEqual({ allowed: false, reason: "day" });
-    expect(hoisted.batches).toEqual([7, 4]);
-    expect(hoisted.insertCalls.slice(4)).toEqual([
-      accountRow("day", -100),
-      accountRow("bucket", -100),
-      ipRow("day", -100),
-      ipRow("bucket", -100),
+    // The refund takes the rows back and forgets the page.
+    expect(hoisted.batches).toEqual([6, 3]);
+    expect(hoisted.insertCalls.slice(3)).toEqual([
+      { ...dayRow, count: -100 },
+      { ...bucketRow, count: -100 },
     ]);
+    expect(hoisted.deletes).toBe(2);
     expect(hoisted.info).toHaveBeenCalledTimes(1);
     const line = hoisted.info.mock.calls[0]?.[0] as string;
     expect(line).toContain(" n=0 ");
-    expect(line).toContain(" nDay=3000 n10m=40 ");
+    expect(line).toContain(` nDay=${LIMIT} n10m=40 `);
     expect(line).toMatch(/ threshold=day action=block$/);
   });
 
-  it("counts the previous bucket", async () => {
-    hoisted.batchResult = state({ bucket: 600, prev: 1000 });
-    await expect(reserveAccountRead(request())).resolves.toEqual({
-      allowed: false,
-      reason: "10m",
+  it("serves a repeat of a counted page without holding rows, even at the limit", async () => {
+    hoisted.batchResult = counted({ repeat: true, day: LIMIT + 500, bucket: 300 });
+    const decision = await reserveAccountRead(request());
+    expect(decision).toMatchObject({
+      allowed: true,
+      reservation: { held: 0, claim: null, nDay: LIMIT + 500, n10m: 300 },
     });
+    expect(hoisted.batches).toEqual([6]);
+  });
+
+  it("has no daily limit without the setting", async () => {
+    vi.stubEnv("SEARCH_ROWS_DAY", "");
+    hoisted.batchResult = counted({ day: 1_000_000 });
+    const decision = await reserveAccountRead(request());
+    expect(decision).toMatchObject({ allowed: true, reservation: { held: 100 } });
+  });
+
+  it("does not limit the ten-minute figure", async () => {
+    hoisted.batchResult = counted({ day: 500, bucket: 300, prev: 100_000 });
+    const decision = await reserveAccountRead(request());
+    expect(decision.allowed && decision.reservation?.n10m).toBe(100_300);
   });
 
   it("denies a blocked account", async () => {
-    hoisted.batchResult = state({ override: { blocked: true } });
+    hoisted.batchResult = counted({ override: { blocked: true } });
+    await expect(reserveAccountRead(request())).resolves.toEqual({
+      allowed: false,
+      reason: "blocked",
+    });
+    vi.stubEnv("SEARCH_ROWS_DAY", "");
     await expect(reserveAccountRead(request())).resolves.toEqual({
       allowed: false,
       reason: "blocked",
     });
   });
 
-  it("allows a custom allowance", async () => {
-    hoisted.batchResult = state({ day: 5100, override: { dayRows: 20000 } });
-    const decision = await reserveAccountRead(request());
-    expect(decision.allowed).toBe(true);
-  });
-
-  it("custom allowance skips the IP check", async () => {
-    hoisted.batchResult = state({ day: 5100, override: { dayRows: 20000 }, ipDay: 9100 });
-    const decision = await reserveAccountRead(request());
-    expect(decision.allowed).toBe(true);
-    expect(decision.allowed && decision.reservation?.ipExempt).toBe(true);
-  });
-
-  it("applies the ip ceilings", async () => {
-    hoisted.batchResult = state({ ipDay: 9100 });
+  it("uses the account's own allowance in place of the setting", async () => {
+    hoisted.batchResult = counted({ day: 5100, override: { dayRows: 20000 } });
+    await expect(reserveAccountRead(request())).resolves.toMatchObject({ allowed: true });
+    hoisted.batchResult = counted({ day: 350, override: { dayRows: 250 } });
     await expect(reserveAccountRead(request())).resolves.toEqual({
       allowed: false,
-      reason: "ip_day",
+      reason: "day",
     });
-    hoisted.batchResult = state({ ipBucket: 2600, ipPrev: 2000 });
+  });
+
+  it("applies the account's own allowance without the setting", async () => {
+    vi.stubEnv("SEARCH_ROWS_DAY", "");
+    hoisted.batchResult = counted({ day: 350, override: { dayRows: 250 } });
     await expect(reserveAccountRead(request())).resolves.toEqual({
       allowed: false,
-      reason: "ip_10m",
+      reason: "day",
     });
   });
 
@@ -242,16 +272,61 @@ describe("reserveAccountRead", () => {
   });
 });
 
+describe("reserveAccountRead, free read", () => {
+  it("writes nothing and holds no rows", async () => {
+    hoisted.batchResult = free({ day: 240, bucket: 60, prev: 20 });
+    const decision = await reserveAccountRead(request({ free: true }));
+    expect(decision).toEqual({
+      allowed: true,
+      reservation: {
+        request: request({ free: true }),
+        day: DAY,
+        bucket: BUCKET,
+        held: 0,
+        claim: null,
+        nDay: 240,
+        n10m: 80,
+      },
+    });
+    expect(hoisted.batches).toEqual([4]);
+    expect(hoisted.insertCalls).toEqual([]);
+    expect(hoisted.deletes).toBe(0);
+  });
+
+  it("is allowed at the limit", async () => {
+    hoisted.batchResult = free({ day: LIMIT + 500 });
+    await expect(reserveAccountRead(request({ free: true }))).resolves.toMatchObject({
+      allowed: true,
+    });
+  });
+
+  it("reads missing counters as zero", async () => {
+    hoisted.batchResult = free({});
+    await expect(reserveAccountRead(request({ free: true }))).resolves.toMatchObject({
+      reservation: { nDay: 0, n10m: 0 },
+    });
+  });
+
+  it("is denied for a blocked account, with nothing to refund", async () => {
+    hoisted.batchResult = free({ day: 240, override: { blocked: true } });
+    await expect(reserveAccountRead(request({ free: true }))).resolves.toEqual({
+      allowed: false,
+      reason: "blocked",
+    });
+    expect(hoisted.batches).toEqual([4]);
+    expect(hoisted.info.mock.calls[0]?.[0]).toContain(" nDay=240 ");
+  });
+});
+
 describe("settleAccountRead", () => {
   it("refunds the unused rows", async () => {
     await settleAccountRead(reservation(), 3);
-    expect(hoisted.batches).toEqual([4]);
+    expect(hoisted.batches).toEqual([2]);
     expect(hoisted.insertCalls).toEqual([
-      accountRow("day", -97),
-      accountRow("bucket", -97),
-      ipRow("day", -97),
-      ipRow("bucket", -97),
+      { ...dayRow, count: -97 },
+      { ...bucketRow, count: -97 },
     ]);
+    expect(hoisted.deletes).toBe(0);
     expect(hoisted.info).toHaveBeenCalledTimes(1);
     expect(hoisted.info.mock.calls[0]?.[0]).toBe(
       `account_read site=sicap.ai userId=u1 plan= kind=list id=abc n=3 via=search ip=${IP} nDay=403 n10m=203 threshold=- action=log`,
@@ -265,48 +340,31 @@ describe("settleAccountRead", () => {
     expect(hoisted.info.mock.calls[0]?.[0]).toContain(" n=100 ");
   });
 
-  it("refunds everything and logs nothing for zero rows", async () => {
+  it("refunds everything, forgets the page and logs nothing for zero rows", async () => {
     await settleAccountRead(reservation(), 0);
-    expect(hoisted.insertCalls.map((c) => c.count)).toEqual([-100, -100, -100, -100]);
+    expect(hoisted.batches).toEqual([3]);
+    expect(hoisted.insertCalls.map((c) => c.count)).toEqual([-100, -100]);
+    expect(hoisted.deletes).toBe(1);
     expect(hoisted.info).not.toHaveBeenCalled();
   });
 
-  it("refunds the whole IP reservation of an exempt account", async () => {
-    await settleAccountRead(reservation({ ipExempt: true }), 40);
-    expect(hoisted.insertCalls).toEqual([
-      accountRow("day", -60),
-      accountRow("bucket", -60),
-      ipRow("day", -100),
-      ipRow("bucket", -100),
-    ]);
+  it("logs a free read and a repeat as free, with the counters untouched", async () => {
+    await settleAccountRead(reservation({ held: 0, claim: null }), 20);
+    expect(hoisted.batches).toEqual([]);
+    expect(hoisted.info.mock.calls[0]?.[0]).toBe(
+      `account_read site=sicap.ai userId=u1 plan= kind=list id=abc n=20 via=search ip=${IP} nDay=500 n10m=300 threshold=- action=free`,
+    );
+  });
+
+  it("writes nothing for a free read that returned nothing", async () => {
+    await settleAccountRead(reservation({ held: 0, claim: null }), 0);
+    expect(hoisted.batches).toEqual([]);
+    expect(hoisted.info).not.toHaveBeenCalled();
   });
 
   it("never throws", async () => {
     hoisted.batchFails = true;
     await expect(settleAccountRead(reservation(), 3)).resolves.toBeUndefined();
     expect(hoisted.error).toHaveBeenCalled();
-  });
-});
-
-describe("ipKey", () => {
-  it("returns null without an address", () => {
-    expect(ipKey("")).toBeNull();
-    expect(ipKey("  ")).toBeNull();
-    expect(ipKey(undefined)).toBeNull();
-    expect(ipKey(null)).toBeNull();
-  });
-
-  it("keeps IPv4 and unwraps IPv4-mapped IPv6", () => {
-    expect(ipKey("81.196.28.146")).toBe("81.196.28.146");
-    expect(ipKey("::ffff:81.196.28.146")).toBe("81.196.28.146");
-  });
-
-  it("keys IPv6 on the /64", () => {
-    expect(ipKey("2a02:2f0e:1:2:aaaa:bbbb:cccc:dddd")).toBe("2a02:2f0e:1:2");
-    expect(ipKey("2A02:2F0E:1:2::1")).toBe("2a02:2f0e:1:2");
-    expect(ipKey("2a02:2f0e::1")).toBe("2a02:2f0e:0:0");
-    expect(ipKey("81.196.28.146:5678")).toBe("81.196.28.146");
-    expect(ipKey("[2a02:2f0e:1:2::1]")).toBe("2a02:2f0e:1:2");
-    expect(ipKey("[2a02:2f0e:1:2::1]:443")).toBe("2a02:2f0e:1:2");
   });
 });

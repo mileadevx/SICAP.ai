@@ -45,6 +45,29 @@ export function isDepthOk(page: number, perPage: number): boolean {
   return page * perPage <= MAX_SEARCH_DEPTH;
 }
 
+/** Pages of a plain search, at up to this page size, that do not use the daily allowance. */
+export const FREE_SEARCH_PAGES = 5;
+export const FREE_SEARCH_PAGE_SIZE = 20;
+
+/**
+ * True for a search that does not use the signed-in daily allowance: words only, one of the
+ * first `FREE_SEARCH_PAGES` pages, at most `FREE_SEARCH_PAGE_SIZE` results a page.
+ */
+export function isFreeSearch(search: {
+  page: number;
+  perPage: number;
+  filtered: boolean;
+}): boolean {
+  return (
+    !search.filtered && search.page <= FREE_SEARCH_PAGES && search.perPage <= FREE_SEARCH_PAGE_SIZE
+  );
+}
+
+/** True when any of the filter values is set. Blank strings do not count. */
+export function hasFilterValue(values: readonly (string | undefined | null)[]): boolean {
+  return values.some((value) => typeof value === "string" && value.trim() !== "");
+}
+
 const DISALLOWED_SEGMENT_CHARS = /['"<>]/;
 
 /** True when the URL-decoded path segment contains a quote or an angle bracket. */

@@ -23,7 +23,8 @@
     "ES_INDEX_OFFLINE",
     "ES_INDEX_SEARCH",
     "ES_API_KEY",
-    "OPENAI_API_KEY"
+    "OPENAI_API_KEY",
+    "SEARCH_ROWS_DAY"
   ],
   "tasks": {
     "build": {
