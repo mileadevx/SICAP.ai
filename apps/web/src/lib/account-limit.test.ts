@@ -207,14 +207,26 @@ describe("reserveAccountRead, counted read", () => {
     expect(line).toMatch(/ threshold=day action=block$/);
   });
 
-  it("serves a repeat of a counted page without holding rows, even at the limit", async () => {
-    hoisted.batchResult = counted({ repeat: true, day: LIMIT + 500, bucket: 300 });
+  it("serves a repeat of a counted page without holding rows, also at the limit", async () => {
+    hoisted.batchResult = counted({ repeat: true, day: LIMIT + 99, bucket: 300 });
     const decision = await reserveAccountRead(request());
     expect(decision).toMatchObject({
       allowed: true,
-      reservation: { held: 0, claim: null, nDay: LIMIT + 500, n10m: 300 },
+      reservation: { held: 0, claim: null, nDay: LIMIT + 99, n10m: 300 },
     });
     expect(hoisted.batches).toEqual([6]);
+  });
+
+  it("denies a repeat while the counter is a full page past the limit", async () => {
+    // What a parallel request for the same new page leaves behind before it is denied.
+    hoisted.batchResult = counted({ repeat: true, day: LIMIT + 100, bucket: 300 });
+    const decision = await reserveAccountRead(request());
+    expect(decision).toEqual({ allowed: false, reason: "day" });
+    // Nothing was held, so nothing is refunded.
+    expect(hoisted.batches).toEqual([6]);
+    expect(hoisted.info.mock.calls[0]?.[0]).toContain(
+      ` n=0 via=search ip=${IP} nDay=${LIMIT + 100} `,
+    );
   });
 
   it("has no daily limit without the setting", async () => {

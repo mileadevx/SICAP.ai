@@ -145,10 +145,26 @@ describe("reserveContractView", () => {
     expect(hoisted.deletes).toBe(2);
   });
 
-  it("shows a contract already opened today, also past the limit, and logs nothing", async () => {
-    hoisted.batchResults = [batch({ repeat: true, opened: LIMIT + 50 })];
+  it("shows a contract already opened today, also at the limit, and logs nothing", async () => {
+    hoisted.batchResults = [batch({ repeat: true, opened: LIMIT })];
     await expect(reserveContractView(view())).resolves.toEqual({ allowed: true, line: null });
     expect(hoisted.batches).toEqual([3]);
+  });
+
+  it("refuses a repeat while the counter is past the limit", async () => {
+    // What a parallel request for the same new contract leaves behind before it is refused.
+    hoisted.batchResults = [batch({ repeat: true, opened: LIMIT + 1 })];
+    const decision = await reserveContractView(view());
+    expect(decision.allowed).toBe(false);
+    expect(decision.line).toContain(` n=0 via=page ip=81.196.28.146 nDay=${LIMIT + 1} `);
+    // Nothing was counted, so nothing is taken back.
+    expect(hoisted.batches).toEqual([3]);
+  });
+
+  it("shows a repeat without the setting whatever the counter says", async () => {
+    vi.stubEnv("CONTRACTS_DAY", "");
+    hoisted.batchResults = [batch({ repeat: true, opened: 100_000 })];
+    await expect(reserveContractView(view())).resolves.toEqual({ allowed: true, line: null });
   });
 
   it("has no limit without the setting but still counts", async () => {

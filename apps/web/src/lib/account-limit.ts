@@ -186,7 +186,7 @@ export async function logFailure(err: unknown): Promise<void> {
  * bucket when the mark was made, and reads the previous bucket and the account's override row.
  * It is denied when the day counter was already at the daily limit before this request, so
  * parallel requests see each other and an account ends a day at most one page over. A repeat
- * holds no rows and is never denied by the daily limit.
+ * holds no rows and is denied only when the counter is a full page past the limit.
  *
  * A free read (`request.free`) only reads the counters and the override row.
  *
@@ -242,7 +242,10 @@ export async function reserveAccountRead(request: ReadRequest): Promise<ReadDeci
     let reason: ReadDenial | null = null;
     if (override?.blocked) {
       reason = "blocked";
-    } else if (held > 0 && dayLimit !== null && nDay - held >= dayLimit) {
+    } else if (!request.free && dayLimit !== null && nDay - rows >= dayLimit) {
+      // A repeat holds no rows, so for it this asks whether the counter is a full page past the
+      // limit. That is the state a parallel request for the same new page leaves behind between
+      // counting it and being denied, and a repeat must not slip through in that gap.
       reason = "day";
     }
 

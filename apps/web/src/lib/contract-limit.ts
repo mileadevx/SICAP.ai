@@ -49,7 +49,7 @@ const addToCounter = (userId: string, day: number, amount: number | ReturnType<t
  * Counts a contract page opened by a signed-in account and says whether to show it. One batch
  * drops the account's marks from earlier days, marks this contract for today unless it is
  * already marked, and adds one to the day counter only when the mark was made. The same contract
- * opened again that day is not counted again and is always shown. A new contract is refused when
+ * opened again that day is not counted again and is shown unless the counter is past the limit. A new contract is refused when
  * the counter was already at the daily limit. Never throws: on a database error the page is
  * shown.
  */
@@ -77,11 +77,15 @@ export async function reserveContractView(view: ContractView): Promise<ContractD
       ),
     ]);
 
-    if (claimRows.length === 0) {
+    const claimed = claimRows.length > 0;
+    const opened = counterRows[0]?.count ?? (claimed ? 1 : 0);
+    const limit = contractsDaySetting();
+    // A contract already marked today is shown again. The exception is a counter past the limit:
+    // that is the state a parallel request for the same new contract leaves behind between
+    // counting it and being refused, and a repeat must not slip through in that gap.
+    if (!claimed && (limit === null || opened <= limit)) {
       return { allowed: true, line: null };
     }
-    const opened = counterRows[0]?.count ?? 1;
-    const limit = contractsDaySetting();
     const fields = {
       userId,
       kind: "contract" as const,
@@ -90,8 +94,21 @@ export async function reserveContractView(view: ContractView): Promise<ContractD
       ip: view.ip,
       n10m: 0,
     };
+    if (!claimed) {
+      return {
+        allowed: false,
+        line: formatAccountReadLine({
+          ...fields,
+          n: 0,
+          nDay: opened,
+          threshold: "contracts",
+          action: "block",
+        }),
+      };
+    }
     if (limit !== null && opened - 1 >= limit) {
-      // Best effort: a mark that stays behind lets this one contract through later today.
+      // Best effort: when this fails the counter stays one past the limit and repeats are refused
+      // for the rest of the day.
       await db
         .batch([
           addToCounter(userId, day, -1),
