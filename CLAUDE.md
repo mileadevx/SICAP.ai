@@ -106,7 +106,7 @@ Authenticated users query the procurement data from Claude and other agents via 
 
 ### Search limits
 
-Signed-in `/cauta` reads are capped per account and Bucharest day in `lib/account-limit.ts`, failing open on database errors. The allowance is the optional `SEARCH_ROWS_DAY` server setting (no setting, no limit); its value stays out of the repository, PRs, commits and issues. Every search stops at the first 1,000 results. Overrides and blocks live in `account_limit`. Deep dive: [`docs/architecture.md`](docs/architecture.md#signed-in-search-limits).
+Signed-in `/cauta` reads are capped per account and Bucharest day in `lib/account-limit.ts`, failing open on database errors. The allowance is the optional `SEARCH_ROWS_DAY` server setting (no setting, no limit); its value stays out of the repository, PRs, commits and issues. A plain search is free on its first 5 pages of up to 20; filtered searches, later pages and larger pages are counted, once per page in five minutes. Every search stops at the first 1,000 results. Overrides and blocks live in `account_limit`. Deep dive: [`docs/architecture.md`](docs/architecture.md#signed-in-search-limits).
 
 ### Environment Variables
 

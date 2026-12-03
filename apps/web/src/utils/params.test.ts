@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   hasDisallowedSegmentChars,
+  hasFilterValue,
   isDepthOk,
+  isFreeSearch,
   isQueryLengthOk,
   lastValue,
   parsePage,
@@ -63,6 +65,30 @@ describe("isDepthOk", () => {
     expect(isDepthOk(11, 100)).toBe(false);
     expect(isDepthOk(50, 20)).toBe(true);
     expect(isDepthOk(51, 20)).toBe(false);
+  });
+});
+
+describe("isFreeSearch", () => {
+  it("is free for a plain search on the first pages at the default size", () => {
+    expect(isFreeSearch({ page: 1, perPage: 20, filtered: false })).toBe(true);
+    expect(isFreeSearch({ page: 5, perPage: 20, filtered: false })).toBe(true);
+    expect(isFreeSearch({ page: 3, perPage: 10, filtered: false })).toBe(true);
+  });
+  it("is counted with a filter, a later page or a larger page", () => {
+    expect(isFreeSearch({ page: 1, perPage: 20, filtered: true })).toBe(false);
+    expect(isFreeSearch({ page: 6, perPage: 20, filtered: false })).toBe(false);
+    expect(isFreeSearch({ page: 1, perPage: 21, filtered: false })).toBe(false);
+    expect(isFreeSearch({ page: 1, perPage: 100, filtered: false })).toBe(false);
+  });
+});
+
+describe("hasFilterValue", () => {
+  it("ignores missing and blank values", () => {
+    expect(hasFilterValue([])).toBe(false);
+    expect(hasFilterValue([undefined, null, "", "  "])).toBe(false);
+  });
+  it("sees a set value", () => {
+    expect(hasFilterValue([undefined, "2024-01-01"])).toBe(true);
   });
 });
 

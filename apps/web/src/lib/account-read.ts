@@ -27,7 +27,8 @@ export interface AccountReadFields {
   n10m: number;
   /** The limit that denied the read, `-` when none did. */
   threshold?: string;
-  action?: "log" | "block";
+  /** `free` marks a read that was served without using the daily allowance. */
+  action?: "log" | "block" | "free";
 }
 
 /** Width of one ten-minute read bucket. */

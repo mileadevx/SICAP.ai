@@ -61,7 +61,7 @@ sicap.ai/
 
 Utilizatorii autentificați pot interoga datele de achiziții publice direct din Claude sau din alți agenți compatibili [Model Context Protocol](https://modelcontextprotocol.io/), autentificându-se cu contul SICAP.ai (Google) — fără token-uri de copiat. Vezi pagina `/mcp` pentru URL-ul conectorului și pașii de configurare. Detalii tehnice: [`docs/architecture.md`](docs/architecture.md#mcp-server).
 
-Căutarea pe site are și ea o limită zilnică de rezultate pentru conturile autentificate, stabilită din setările serverului (`SEARCH_ROWS_DAY`), iar orice căutare se oprește la primele 1.000 de rezultate. Detalii: [`docs/architecture.md`](docs/architecture.md#signed-in-search-limits).
+Căutarea pe site are și ea o limită zilnică de rezultate pentru conturile autentificate, stabilită din setările serverului (`SEARCH_ROWS_DAY`). Primele 5 pagini ale unei căutări simple, fără filtre și cu cel mult 20 de rezultate pe pagină, nu se scad din limită. Orice căutare se oprește la primele 1.000 de rezultate. Detalii: [`docs/architecture.md`](docs/architecture.md#signed-in-search-limits).
 
 ## Cerințe
 

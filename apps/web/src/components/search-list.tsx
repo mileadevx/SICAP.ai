@@ -4,9 +4,17 @@ import { auth } from "@/lib/auth";
 import { type ReadReservation, reserveAccountRead, settleAccountRead } from "@/lib/account-limit";
 import { listRequestId, requestIp } from "@/lib/account-read";
 import { formatNumber } from "@/utils";
-import { isDepthOk, isQueryLengthOk, lastValue, parsePage, parsePerPage } from "@/utils/params";
+import {
+  hasFilterValue,
+  isDepthOk,
+  isFreeSearch,
+  isQueryLengthOk,
+  lastValue,
+  parsePage,
+  parsePerPage,
+} from "@/utils/params";
 import type { IndexName } from "@sicap/api";
-import { searchContracts } from "@sicap/api";
+import { normalizeIndexes, searchContracts } from "@sicap/api";
 
 import { ListItem } from "./list-item";
 import { Pagination } from "./pagination";
@@ -79,6 +87,23 @@ export async function SearchList({ searchParams }: SearchListProps) {
   };
 
   const queryOk = isQueryLengthOk(query);
+  // Anything that narrows the results beyond the words, a choice of indexes included.
+  const filtered =
+    euFunds === "true" ||
+    normalizeIndexes(db).length < normalizeIndexes(undefined).length ||
+    hasFilterValue([
+      dateFrom,
+      dateTo,
+      cpv,
+      valueFrom,
+      valueTo,
+      authority,
+      localityAuthority,
+      countyAuthority,
+      supplier,
+      localitySupplier,
+      countySupplier,
+    ]);
 
   let userId: string | null = null;
   let ip = "";
@@ -104,6 +129,7 @@ export async function SearchList({ searchParams }: SearchListProps) {
       id,
       via: "search",
       rows: perPage,
+      free: isFreeSearch({ page, perPage, filtered }),
     });
     if (!decision.allowed) {
       return <SearchNotice reason={decision.reason} />;
@@ -115,7 +141,8 @@ export async function SearchList({ searchParams }: SearchListProps) {
   if (search && reservation) {
     const held = reservation;
     // Registered as a promise before the search is awaited, so the reservation is settled even
-    // when the client disconnects mid-request. A failed search refunds all of it.
+    // when the client disconnects mid-request. A failed search refunds all of it. A free read
+    // holds no rows and settles to its log line.
     after(
       search.then(
         (found) => settleAccountRead(held, found.items.length),
