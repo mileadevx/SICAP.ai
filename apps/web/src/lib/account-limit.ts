@@ -11,6 +11,7 @@ import {
 } from "./account-read";
 import {
   depthLimit,
+  depthReached,
   effectiveLimit,
   type GrantRow,
   type LimitReached,
@@ -306,7 +307,7 @@ export async function reserveAccountRead(request: ReadRequest): Promise<ReadDeci
       return {
         allowed: false,
         reason: "depth",
-        limit: limitReached("depth", depthGrant, depth.scope, override?.listResults),
+        limit: depthReached(override, depthGrant, depth.scope, depth.results),
       };
     }
     // The account's own allowance replaces the setting; a grant made today doubles it.

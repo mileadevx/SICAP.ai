@@ -97,15 +97,31 @@ export async function checkDepth(input: {
     }
     const grant = grantRows[0];
     return input.results > depthLimit(override, grant, day, input.scope)
-      ? limitReached("depth", grant, input.scope, override?.listResults)
+      ? depthReached(override, grant, input.scope, input.results)
       : null;
   } catch {
     // The confirmation route reports its own failure, so the button stays on offer.
     return input.results > SIGNED_IN_DEPTH
-      ? { kind: "depth", confirmable: true, scope: input.scope }
+      ? { kind: "depth", confirmable: input.results <= SIGNED_IN_DEPTH * 2, scope: input.scope }
       : null;
   }
 }
+
+/**
+ * The limit screen data for a page past the depth. A grant doubles the depth, so the button is
+ * offered only when the page asked for lies within twice the account's depth. Deeper than that,
+ * a confirmation would be spent without opening the page.
+ */
+export const depthReached = (
+  override: OverrideRow,
+  grant: GrantRow,
+  scope: string,
+  results: number,
+): LimitReached => {
+  const reached = limitReached("depth", grant, scope, override?.listResults);
+  const base = override?.listResults ?? SIGNED_IN_DEPTH;
+  return { ...reached, confirmable: reached.confirmable && results <= base * 2 };
+};
 
 /**
  * The limit screen data for a denial, given the grant row read for this month. `base` is the
