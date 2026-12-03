@@ -87,22 +87,19 @@ Tool failures return an MCP tool error (`isError: true`) with the same `{ error 
 
 ## Signed-in search limits
 
-`lib/account-limit.ts` caps the search rows a signed-in account reads on `/cauta`. A row is one search result returned. Anonymous requests run no limiter query.
+`lib/account-limit.ts` caps the search rows a signed-in account reads on `/cauta` in one Bucharest calendar day. A row is one search result returned. Anonymous requests run no limiter query.
 
-| Window | Per account | Per IP (signed-in reads only) |
-|---|---|---|
-| Ten minutes (current plus previous ten-minute bucket) | 1,500 rows | 4,500 rows |
-| Bucharest calendar day | 3,000 rows | 9,000 rows |
+The daily allowance is the `SEARCH_ROWS_DAY` server setting, a positive whole number. Its value is kept in the hosting settings and is not written in this repository. With the setting absent, or set to anything that is not a positive whole number, there is no daily limit: reads are still counted and logged, and blocked accounts are still refused. The setting is read on every request (`dayRowsSetting`), outside `lib/env.ts`, so a mistyped value never fails a build. For everyone, signed in or not, `isDepthOk` in `utils/params.ts` stops paging at the first 1,000 results (`page * perPage <= 1000`): a deeper page renders a notice and runs no query, and the next-page link is hidden before the cap.
 
-The constants (`ACCOUNT_TEN_MIN_ROWS`, `ACCOUNT_DAY_ROWS`, `IP_FACTOR`) live in that file. IPv6 addresses are keyed on their /64 and `::ffff:` addresses as IPv4 (`ipKey`). A request with no IP skips the IP check. For everyone, signed in or not, `isDepthOk` in `utils/params.ts` stops paging at the first 1,000 results (`page * perPage <= 1000`): a deeper page renders a notice and runs no query, and the next-page link is hidden before the cap.
+`SearchList` calls `reserveAccountRead` with `rows: perPage` before the Elasticsearch query. One `db.batch` adds `perPage` to the account's day row and ten-minute bucket row (`${userId}:r:d:${day}`, `${userId}:r:t:${bucket}`), reads the previous bucket and reads the account's `account_limit` row. The request is denied when the account is blocked (`blocked`) or the day counter was already at the allowance before this request (`day`). Parallel requests see each other through the upserts, and an account ends a day at most one page over. The ten-minute figure is logged as `n10m` and is not limited. A denied request refunds its reservation, logs one `account_read` line with `n=0`, `threshold=<reason>` and `action=block`, and renders `SearchNotice` in place of the results. An allowed request runs the search, then `settleAccountRead` refunds `perPage` minus the rows returned and, when rows came back, logs the usual line with `threshold=-` and `action=log`. A search that throws refunds the whole reservation. The settle is passed to `after` as a promise before the search is awaited, so it also runs when the client disconnects mid-request.
 
-`SearchList` calls `reserveAccountRead` with `rows: perPage` before the Elasticsearch query. One `db.batch` adds `perPage` to the account day and bucket rows (`${userId}:r:d:${day}`, `${userId}:r:t:${bucket}`) and the IP rows (`ip:${ipKey}:r:d:${day}`, `ip:${ipKey}:r:t:${bucket}`, owner `ip:${ipKey}`), reads both previous buckets and reads the account's `account_limit` row. The request is denied when the account is blocked or a counter was already at its limit before this request, checked in the order `blocked`, `day`, `ip_day`, `10m`, `ip_10m`. Parallel requests see each other through the upserts, and an account ends a window at most one page over. A denied request refunds its reservation, logs one `account_read` line with `n=0`, `threshold=<reason>` and `action=block`, and renders `SearchNotice` in place of the results. An allowed request runs the search, then `settleAccountRead` refunds `perPage` minus the rows returned and, when rows came back, logs the usual line with `threshold=-` and `action=log`. A search that throws refunds the whole reservation. The settle is passed to `after` as a promise before the search is awaited, so it also runs when the client disconnects mid-request.
+MCP reads are added to the same day counter (`recordAccountRead`), so they use up the same allowance.
 
 The limiter fails open. Any database error, including a missing `account_limit` table, lets the search through and logs `account_read.failed`.
 
 ### Per-account overrides
 
-`account_limit` holds one optional row per account: `blocked`, `day_rows` and `ten_min_rows` (each replaces the default for that account when not null), `note` and `updated_at`. An account with `day_rows` or `ten_min_rows` set also skips the IP ceiling and does not count toward it. A blocked account keeps its MCP allowance. Edit rows in Drizzle Studio or with SQL:
+`account_limit` holds one optional row per account: `blocked`, `day_rows` (replaces the setting for that account when not null, and applies even with no setting), `note` and `updated_at`. A `day_rows` of 0 refuses every search for that account, unlike a setting of 0, which means no limit; leave it null to fall back to the setting. The `ten_min_rows` column is no longer read. A blocked account keeps its MCP allowance. Edit rows in Drizzle Studio or with SQL:
 
 ```sql
 -- block an account
@@ -110,14 +107,14 @@ INSERT INTO account_limit (user_id, blocked, note, updated_at)
 VALUES ('<user id>', 1, 'manual block', unixepoch() * 1000)
 ON CONFLICT (user_id) DO UPDATE SET blocked = 1, note = excluded.note, updated_at = excluded.updated_at;
 
--- raise an account's allowance
-INSERT INTO account_limit (user_id, day_rows, ten_min_rows, note, updated_at)
-VALUES ('<user id>', 20000, 5000, 'research project', unixepoch() * 1000)
+-- give an account its own daily allowance
+INSERT INTO account_limit (user_id, day_rows, note, updated_at)
+VALUES ('<user id>', <rows per day>, 'research project', unixepoch() * 1000)
 ON CONFLICT (user_id) DO UPDATE SET day_rows = excluded.day_rows,
-  ten_min_rows = excluded.ten_min_rows, note = excluded.note, updated_at = excluded.updated_at;
+  note = excluded.note, updated_at = excluded.updated_at;
 ```
 
-Rollout: apply the `account_limit` migration (`0002_curvy_korath.sql`, `pnpm db:migrate`) before the deploy. Without the table the limiter fails open and nothing is enforced.
+Rollout: add `SEARCH_ROWS_DAY` to the hosting settings before the deploy. Without it nothing but the block flag is enforced.
 
 ## OG images
 
