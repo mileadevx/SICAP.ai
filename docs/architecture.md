@@ -165,7 +165,7 @@ Once per kind and Bucharest calendar month an account can confirm, with one butt
 - `contracts` doubles the daily contracts allowance for that day.
 - `depth` lets the one list named by `scope` page to twice the account's depth for that day. One depth grant per month covers one list, not one per list.
 
-The three kinds are independent. `confirmable` is true while no grant of that kind exists for the account this month; after that the screen says the button returns on the 1st of next month. A limit with no value never denies, so it never needs a grant. The limiters read the grant in the batch they already run, by primary key. On a database error the rows and contracts limiters let the request through, and the depth check falls back to 200 results and keeps the button on offer.
+The three kinds are independent. `confirmable` is true while no grant of that kind exists for the account this month; after that the screen says the button returns on the 1st of next month. For depth it is also false when the page asked for lies beyond twice the account's depth (`depthReached` in `lib/limit-grant.ts`): a grant could not open that page, so the button is not offered and the month's confirmation is kept. A limit with no value never denies, so it never needs a grant. The limiters read the grant in the batch they already run, by primary key. On a database error the rows and contracts limiters let the request through, and the depth check falls back to 200 results and keeps the button on offer.
 
 The route requires a session (401), takes `kind` among `rows`, `depth` and `contracts`, and takes `scope` only for depth, as 16 hex characters (400 otherwise).
 

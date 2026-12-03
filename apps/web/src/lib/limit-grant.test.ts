@@ -147,6 +147,19 @@ describe("checkDepth", () => {
     });
   });
 
+  it("offers no button for a page a grant could not open", async () => {
+    hoisted.batchResult = [[], []];
+    await expect(checkDepth(input(400))).resolves.toMatchObject({ confirmable: true });
+    await expect(checkDepth(input(420))).resolves.toEqual({
+      kind: "depth",
+      confirmable: false,
+      scope: SCOPE,
+    });
+    hoisted.batchResult = [[override(500)], []];
+    await expect(checkDepth(input(1000))).resolves.toMatchObject({ confirmable: true });
+    await expect(checkDepth(input(1020))).resolves.toMatchObject({ confirmable: false });
+  });
+
   it("allows within a higher list_results", async () => {
     hoisted.batchResult = [[override(500)], []];
     await expect(checkDepth(input(300))).resolves.toBeNull();
@@ -172,7 +185,11 @@ describe("checkDepth", () => {
   it("falls back to the default depth on a database error", async () => {
     hoisted.batchFails = true;
     await expect(checkDepth(input(200))).resolves.toBeNull();
-    await expect(checkDepth(input(300))).resolves.toMatchObject({ kind: "depth" });
+    await expect(checkDepth(input(300))).resolves.toMatchObject({
+      kind: "depth",
+      confirmable: true,
+    });
+    await expect(checkDepth(input(420))).resolves.toMatchObject({ confirmable: false });
   });
 });
 
