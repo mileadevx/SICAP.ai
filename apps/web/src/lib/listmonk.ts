@@ -3,6 +3,7 @@ import { env } from "./env";
 
 const emailTemplates = {
   welcome: 8,
+  limitContact: 11,
 } as const;
 
 const listmonkLists = {
@@ -114,4 +115,31 @@ export async function addSubscriberToLists({
       status: "confirmed",
     },
   });
+}
+
+/**
+ * Mails a message from the limit screen's contact form to `to` through the transactional API,
+ * with the sender as reply-to. `to` must be a subscriber in Listmonk. Returns whether Listmonk
+ * accepted the message: it answers `{ data: true }` on success and `{ message }` on an error.
+ */
+export async function sendLimitContact({
+  to,
+  replyTo,
+  data,
+}: {
+  to: string;
+  replyTo?: string;
+  data: Record<string, unknown>;
+}): Promise<boolean> {
+  const res = (await listmonkRequest({
+    endpoint: "/tx",
+    data: {
+      subscriber_email: to,
+      template_id: emailTemplates.limitContact,
+      from_email: env.LISTMONK_FROM_EMAIL,
+      headers: replyTo ? [{ "Reply-To": replyTo }] : undefined,
+      data,
+    },
+  })) as { data?: unknown } | null;
+  return res?.data === true;
 }
