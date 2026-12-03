@@ -4,16 +4,17 @@ import { connection } from "next/server";
 import { ArrowRight } from "lucide-react";
 
 import { getCachedCompanyAchizitii } from "@/lib/cached-queries";
+import { listAccess } from "@/lib/list-access";
 
 import { formatNumber, moneyEur, moneyRon } from "@/utils";
 import type { SLUG } from "@/utils/types";
-import { parsePage, parsePerPage } from "@/utils/params";
 import type { SearchParams } from "./search-list";
 import { ListItem } from "./list-item";
 import { Pagination } from "./pagination";
 import { Chart } from "./chart";
 import { PerPage } from "./per-page";
 import { CSVDownload } from "./csv-download";
+import { SearchNotice } from "./search-notice";
 import { HartaFirmelorLink } from "./harta-firmelor-link";
 
 interface CompanyAchizitiiProps {
@@ -24,8 +25,17 @@ interface CompanyAchizitiiProps {
 
 export async function CompanyAchizitii({ id, slug, searchParams }: CompanyAchizitiiProps) {
   await connection();
-  const page = parsePage(searchParams.p);
-  const perPage = parsePerPage(searchParams.perPage);
+  const access = await listAccess({
+    page: searchParams.p,
+    perPage: searchParams.perPage,
+    filtered: false,
+    via: "page",
+    request: { query: "", filters: { list: `achizitii/${slug}/${id}` } },
+  });
+  if (access.notice) {
+    return <SearchNotice reason={access.notice} />;
+  }
+  const { page, perPage } = access;
   const propMappings = {
     autoritate: { authorityId: id },
     firma: { supplierId: id },
@@ -33,8 +43,10 @@ export async function CompanyAchizitii({ id, slug, searchParams }: CompanyAchizi
   };
   const companyProps = propMappings[slug];
   let results: Awaited<ReturnType<typeof getCachedCompanyAchizitii>>;
+  const listing = getCachedCompanyAchizitii({ ...companyProps, page, perPage });
+  access.settle(listing);
   try {
-    results = await getCachedCompanyAchizitii({ ...companyProps, page, perPage });
+    results = await listing;
   } catch {
     return notFound();
   }
@@ -87,7 +99,7 @@ export async function CompanyAchizitii({ id, slug, searchParams }: CompanyAchizi
           </h3>
           <div className="flex gap-2">
             <CSVDownload items={results.items} />
-            <PerPage total={perPage} pathname={`/achizitii/${slug}/${id}`} />
+            {access.signedIn && <PerPage total={perPage} pathname={`/achizitii/${slug}/${id}`} />}
           </div>
         </div>
         <div className="flex flex-col gap-4">

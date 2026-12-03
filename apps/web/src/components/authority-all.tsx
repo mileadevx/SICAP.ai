@@ -3,9 +3,9 @@ import { connection } from "next/server";
 import Link from "next/link";
 
 import { getCachedAuthorityByNationalId } from "@/lib/cached-queries";
+import { listAccess } from "@/lib/list-access";
 
 import { formatNumber, moneyEur, moneyRon, slugify } from "@/utils";
-import { parsePage, parsePerPage } from "@/utils/params";
 import type { SearchParams } from "./search-list";
 import { ListItem } from "./list-item";
 import { Pagination } from "./pagination";
@@ -13,6 +13,7 @@ import { Chart } from "./chart";
 import { PerPage } from "./per-page";
 import { CSVDownload } from "./csv-download";
 import { TopCompanies } from "./top-companies";
+import { SearchNotice } from "./search-notice";
 
 interface AuthorityAllProps {
   nationalId: string;
@@ -21,16 +22,23 @@ interface AuthorityAllProps {
 
 export async function AuthorityAll({ nationalId, searchParams }: AuthorityAllProps) {
   await connection();
-  const page = parsePage(searchParams.p);
-  const perPage = parsePerPage(searchParams.perPage);
+  const access = await listAccess({
+    page: searchParams.p,
+    perPage: searchParams.perPage,
+    filtered: false,
+    via: "page",
+    request: { query: "", filters: { list: `autoritate/${nationalId}` } },
+  });
+  if (access.notice) {
+    return <SearchNotice reason={access.notice} />;
+  }
+  const { page, perPage } = access;
 
   let results: Awaited<ReturnType<typeof getCachedAuthorityByNationalId>>;
+  const listing = getCachedAuthorityByNationalId({ nationalId, page, perPage });
+  access.settle(listing);
   try {
-    results = await getCachedAuthorityByNationalId({
-      nationalId,
-      page,
-      perPage,
-    });
+    results = await listing;
   } catch {
     return notFound();
   }
@@ -98,7 +106,7 @@ export async function AuthorityAll({ nationalId, searchParams }: AuthorityAllPro
           </h3>
           <div className="flex gap-2">
             <CSVDownload items={results.items} />
-            <PerPage total={perPage} pathname={`/autoritate/${nationalId}`} />
+            {access.signedIn && <PerPage total={perPage} pathname={`/autoritate/${nationalId}`} />}
           </div>
         </div>
         <div className="flex flex-col gap-4">

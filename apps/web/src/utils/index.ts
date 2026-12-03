@@ -55,23 +55,6 @@ export const getInitials = (fullName: string): string => {
   return initials;
 };
 
-export const checkSearchTerms = (searchTerms) => {
-  const notAllowed = [
-    "dateFrom",
-    "dateTo",
-    "valueFrom",
-    "valueTo",
-    "authority",
-    "cpv",
-    "supplier",
-    "localityAuthority",
-    "countyAuthority",
-    "localitySupplier",
-  ];
-  const isAllowed = Object.keys(searchTerms).every((value) => !notAllowed.includes(value));
-  return isAllowed;
-};
-
 export const escapeCsvString = (input?: string): string => {
   if (!input) {
     return "";

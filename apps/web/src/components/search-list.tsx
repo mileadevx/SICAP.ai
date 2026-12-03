@@ -1,20 +1,8 @@
-import { headers } from "next/headers";
-import { after } from "next/server";
-import { auth } from "@/lib/auth";
-import { type ReadReservation, reserveAccountRead, settleAccountRead } from "@/lib/account-limit";
-import { listRequestId, requestIp } from "@/lib/account-read";
+import { listAccess } from "@/lib/list-access";
 import { formatNumber } from "@/utils";
-import {
-  hasFilterValue,
-  isDepthOk,
-  isFreeSearch,
-  isQueryLengthOk,
-  lastValue,
-  parsePage,
-  parsePerPage,
-} from "@/utils/params";
+import { isFilteredSearch, isQueryLengthOk, lastValue } from "@/utils/params";
 import type { IndexName } from "@sicap/api";
-import { normalizeIndexes, searchContracts } from "@sicap/api";
+import { searchContracts } from "@sicap/api";
 
 import { ListItem } from "./list-item";
 import { Pagination } from "./pagination";
@@ -49,8 +37,6 @@ interface SearchListProps {
 
 export async function SearchList({ searchParams }: SearchListProps) {
   const query = lastValue(searchParams.q) ?? "";
-  const page = parsePage(searchParams.p);
-  const perPage = parsePerPage(searchParams.perPage);
   const db = searchParams.db as string | string[] | undefined;
   const dateFrom = lastValue(searchParams.dateFrom);
   const dateTo = lastValue(searchParams.dateTo);
@@ -64,10 +50,6 @@ export async function SearchList({ searchParams }: SearchListProps) {
   const localitySupplier = lastValue(searchParams.localitySupplier);
   const countySupplier = lastValue(searchParams.countySupplier);
   const euFunds = lastValue(searchParams.euFunds);
-
-  if (!isDepthOk(page, perPage)) {
-    return <SearchNotice reason="depth" />;
-  }
 
   const filters = {
     // Index selection is normalized inside searchContracts.
@@ -87,68 +69,22 @@ export async function SearchList({ searchParams }: SearchListProps) {
   };
 
   const queryOk = isQueryLengthOk(query);
-  // Anything that narrows the results beyond the words, a choice of indexes included.
-  const filtered =
-    euFunds === "true" ||
-    normalizeIndexes(db).length < normalizeIndexes(undefined).length ||
-    hasFilterValue([
-      dateFrom,
-      dateTo,
-      cpv,
-      valueFrom,
-      valueTo,
-      authority,
-      localityAuthority,
-      countyAuthority,
-      supplier,
-      localitySupplier,
-      countySupplier,
-    ]);
-
-  let userId: string | null = null;
-  let ip = "";
-  try {
-    const reqHeaders = await headers();
-    const session = await auth.api.getSession({ headers: reqHeaders });
-    if (session?.user?.id) {
-      userId = session.user.id;
-      ip = requestIp(reqHeaders);
-    }
-  } catch {
-    // a failed session read counts as anonymous
+  const access = await listAccess({
+    page: searchParams.p,
+    perPage: searchParams.perPage,
+    filtered: isFilteredSearch(searchParams),
+    via: "search",
+    request: { query, filters },
+    count: queryOk,
+  });
+  if (access.notice) {
+    return <SearchNotice reason={access.notice} />;
   }
-
-  // Signed-in reads only. The limiter fails open, so it never breaks the page.
-  let reservation: ReadReservation | null = null;
-  if (userId && queryOk) {
-    const id = listRequestId({ query, filters, page, perPage });
-    const decision = await reserveAccountRead({
-      userId,
-      ip,
-      kind: "list",
-      id,
-      via: "search",
-      rows: perPage,
-      free: isFreeSearch({ page, perPage, filtered }),
-    });
-    if (!decision.allowed) {
-      return <SearchNotice reason={decision.reason} />;
-    }
-    reservation = decision.reservation;
-  }
+  const { page, perPage } = access;
 
   const search = queryOk ? searchContracts({ query, page, perPage, filters }) : null;
-  if (search && reservation) {
-    const held = reservation;
-    // Registered as a promise before the search is awaited, so the reservation is settled even
-    // when the client disconnects mid-request. A failed search refunds all of it. A free read
-    // holds no rows and settles to its log line.
-    after(
-      search.then(
-        (found) => settleAccountRead(held, found.items.length),
-        () => settleAccountRead(held, 0),
-      ),
-    );
+  if (search) {
+    access.settle(search);
   }
   const results = search ? await search : { items: [], total: 0 };
 
@@ -161,7 +97,7 @@ export async function SearchList({ searchParams }: SearchListProps) {
         <FilterDetails searchParams={searchParams} />
         <div className="flex gap-2">
           <CSVDownload items={results.items} />
-          <PerPage total={perPage} />
+          {access.signedIn && <PerPage total={perPage} />}
         </div>
       </div>
       <div className="flex flex-col gap-4">
@@ -172,7 +108,7 @@ export async function SearchList({ searchParams }: SearchListProps) {
       <Pagination
         page={page}
         hasPreviousPage={page > 1}
-        hasNextPage={page * perPage < results.total && isDepthOk(page + 1, perPage)}
+        hasNextPage={page * perPage < results.total}
       />
     </div>
   );

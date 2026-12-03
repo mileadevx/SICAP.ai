@@ -8,9 +8,9 @@ import {
   getCachedCompanyFinancials,
   getCachedCompanyRegistry,
 } from "@/lib/cached-queries";
+import { listAccess } from "@/lib/list-access";
 
 import { formatNumber, moneyEur, moneyRon } from "@/utils";
-import { parsePage, parsePerPage } from "@/utils/params";
 import type { SearchParams } from "./search-list";
 import { ListItem } from "./list-item";
 import { Pagination } from "./pagination";
@@ -23,6 +23,7 @@ import { CSVDownload } from "./csv-download";
 import { TopAuthorities } from "./top-authorities";
 import { ShareMethodologyTooltip } from "./share-methodology-tooltip";
 import { HartaFirmelorCard } from "./harta-firmelor-card";
+import { SearchNotice } from "./search-notice";
 
 interface CompanyAllProps {
   nationalId: string;
@@ -31,16 +32,27 @@ interface CompanyAllProps {
 
 export async function CompanyAll({ nationalId, searchParams }: CompanyAllProps) {
   await connection();
-  const page = parsePage(searchParams.p);
-  const perPage = parsePerPage(searchParams.perPage);
+  const access = await listAccess({
+    page: searchParams.p,
+    perPage: searchParams.perPage,
+    filtered: false,
+    via: "page",
+    request: { query: "", filters: { list: `firma/${nationalId}` } },
+  });
+  if (access.notice) {
+    return <SearchNotice reason={access.notice} />;
+  }
+  const { page, perPage } = access;
 
   let results: Awaited<ReturnType<typeof getCachedCompanyByNationalId>>;
   let registry: Awaited<ReturnType<typeof getCachedCompanyRegistry>> = null;
   let financials: Awaited<ReturnType<typeof getCachedCompanyFinancials>> = null;
+  const listing = getCachedCompanyByNationalId({ nationalId, page, perPage });
+  access.settle(listing);
   try {
     // Procurement query drives notFound; ONRC/financials enrichment degrades to null.
     [results, registry, financials] = await Promise.all([
-      getCachedCompanyByNationalId({ nationalId, page, perPage }),
+      listing,
       getCachedCompanyRegistry(nationalId).catch(() => null),
       getCachedCompanyFinancials(nationalId).catch(() => null),
     ]);
@@ -133,7 +145,7 @@ export async function CompanyAll({ nationalId, searchParams }: CompanyAllProps) 
           </div>
           <div className="flex gap-2">
             <CSVDownload items={results.items} />
-            <PerPage total={perPage} pathname={`/firma/${nationalId}`} />
+            {access.signedIn && <PerPage total={perPage} pathname={`/firma/${nationalId}`} />}
           </div>
         </div>
         <div className="flex flex-col gap-4">

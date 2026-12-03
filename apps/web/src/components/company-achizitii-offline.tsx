@@ -2,16 +2,18 @@ import { notFound } from "next/navigation";
 import { connection } from "next/server";
 
 import { getCachedCompanyAchizitiiOffline } from "@/lib/cached-queries";
+import { listAccess } from "@/lib/list-access";
 
 import { formatNumber, moneyEur, moneyRon } from "@/utils";
 import type { SLUG } from "@/utils/types";
-import { lastValue, parsePage, parsePerPage } from "@/utils/params";
+import { lastValue } from "@/utils/params";
 import type { SearchParams } from "./search-list";
 import { ListItem } from "./list-item";
 import { Pagination } from "./pagination";
 import { Chart } from "./chart";
 import { PerPage } from "./per-page";
 import { CSVDownload } from "./csv-download";
+import { SearchNotice } from "./search-notice";
 
 interface CompanyAchizitiiOfflineProps {
   id: string;
@@ -25,9 +27,19 @@ export async function CompanyAchizitiiOffline({
   searchParams,
 }: CompanyAchizitiiOfflineProps) {
   await connection();
-  const page = parsePage(searchParams.p);
-  const perPage = parsePerPage(searchParams.perPage);
   const isFiscal = lastValue(searchParams.isFiscal);
+  const access = await listAccess({
+    page: searchParams.p,
+    perPage: searchParams.perPage,
+    filtered: false,
+    via: "page",
+    // `isFiscal` changes which supplier the id names, so it is part of the list key.
+    request: { query: "", filters: { list: `achizitii-offline/${slug}/${id}`, isFiscal } },
+  });
+  if (access.notice) {
+    return <SearchNotice reason={access.notice} />;
+  }
+  const { page, perPage } = access;
 
   const propMappings = {
     autoritate: { authorityId: id },
@@ -38,12 +50,10 @@ export async function CompanyAchizitiiOffline({
 
   let results: Awaited<ReturnType<typeof getCachedCompanyAchizitiiOffline>>;
 
+  const listing = getCachedCompanyAchizitiiOffline({ ...companyProps, page, perPage });
+  access.settle(listing);
   try {
-    results = await getCachedCompanyAchizitiiOffline({
-      ...companyProps,
-      page,
-      perPage,
-    });
+    results = await listing;
   } catch {
     return notFound();
   }
@@ -87,7 +97,9 @@ export async function CompanyAchizitiiOffline({
           </h3>
           <div className="flex gap-2">
             <CSVDownload items={results.items} />
-            <PerPage total={perPage} pathname={`/achizitii-offline/${slug}/${id}`} />
+            {access.signedIn && (
+              <PerPage total={perPage} pathname={`/achizitii-offline/${slug}/${id}`} />
+            )}
           </div>
         </div>
         <div className="flex flex-col gap-4">
