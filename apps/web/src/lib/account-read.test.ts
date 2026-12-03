@@ -145,23 +145,24 @@ describe("recordAccountRead", () => {
 
     await recordAccountRead({
       userId: "u1",
-      kind: "list",
+      kind: "mcp",
       id: "abc",
       n: 5,
-      via: "search",
+      via: "mcp",
       ip: "9.9.9.9",
     });
 
+    // Its own key family: the site's limiter counts in `:r:`.
     const bucket = Math.floor(Date.now() / 600_000);
     expect(hoisted.insertCalls.map((c) => c.values?.id)).toEqual([
-      "u1:r:d:20261118",
-      `u1:r:t:${bucket}`,
+      "u1:m:d:20261118",
+      `u1:m:t:${bucket}`,
     ]);
     expect(hoisted.insertCalls.map((c) => c.values?.count)).toEqual([5, 5]);
     expect(hoisted.insertCalls[0]?.values?.windowStart).toBe(20261118);
     expect(hoisted.info).toHaveBeenCalledTimes(1);
     expect(hoisted.info.mock.calls[0]?.[0]).toBe(
-      "account_read site=sicap.ai userId=u1 plan= kind=list id=abc n=5 via=search ip=9.9.9.9 nDay=25 n10m=10 threshold=- action=log",
+      "account_read site=sicap.ai userId=u1 plan= kind=mcp id=abc n=5 via=mcp ip=9.9.9.9 nDay=25 n10m=10 threshold=- action=log",
     );
     vi.useRealTimers();
   });
