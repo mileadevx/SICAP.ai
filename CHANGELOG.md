@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.27.0](https://github.com/sicap-pro/SICAP.ai/compare/sicap-v0.26.0...sicap-v0.27.0) (2026-12-02)
+
+
+### Features
+
+* **search:** limit signed-in search reads per account ([0ebd24e](https://github.com/sicap-pro/SICAP.ai/commit/0ebd24e9fb68785b08f07fd663aba78752cbe37a))
+* **search:** limit signed-in search reads per account ([be4390d](https://github.com/sicap-pro/SICAP.ai/commit/be4390d92d82492e67f68cbbd09e2cfb83b096f9))
+
+
+### Bug Fixes
+
+* **company:** remove the representatives from the firm page ([cd17cec](https://github.com/sicap-pro/SICAP.ai/commit/cd17cec9bee91f32a2d6e1e2f74ca157f715ade2))
+* **company:** remove the representatives from the firm page ([36f1243](https://github.com/sicap-pro/SICAP.ai/commit/36f12430e9fb552d41acf9c0d9e42c217ee268ec))
+* **db:** run the migrator once and print its error ([b831ee4](https://github.com/sicap-pro/SICAP.ai/commit/b831ee4ec4366fb74222c4469c516edb7f28c76c))
+
 ## [0.26.0](https://github.com/sicap-pro/SICAP.ai/compare/sicap-v0.25.0...sicap-v0.26.0) (2026-11-23)
 
 
