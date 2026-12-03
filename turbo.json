@@ -25,7 +25,8 @@
     "ES_API_KEY",
     "OPENAI_API_KEY",
     "SEARCH_ROWS_DAY",
-    "CONTRACTS_DAY"
+    "CONTRACTS_DAY",
+    "LIMIT_CONTACT_EMAIL"
   ],
   "tasks": {
     "build": {

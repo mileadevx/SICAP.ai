@@ -18,6 +18,7 @@ export const env = createEnv({
     LISTMONK_API_KEY: z.string().optional(),
     LISTMONK_API_URL: z.string().url().optional().default("http://localhost:9000"),
     LISTMONK_FROM_EMAIL: z.string().email().optional(),
+    LIMIT_CONTACT_EMAIL: z.string().email().optional(),
   },
   client: {
     NEXT_PUBLIC_FORMBRICKS_API_HOST: z.string().min(1),
@@ -45,6 +46,7 @@ export const env = createEnv({
     LISTMONK_API_KEY: process.env.LISTMONK_API_KEY,
     LISTMONK_API_URL: process.env.LISTMONK_API_URL,
     LISTMONK_FROM_EMAIL: process.env.LISTMONK_FROM_EMAIL,
+    LIMIT_CONTACT_EMAIL: process.env.LIMIT_CONTACT_EMAIL,
     NEXT_PUBLIC_FORMBRICKS_API_HOST: process.env.NEXT_PUBLIC_FORMBRICKS_API_HOST,
     NEXT_PUBLIC_FORMBRICKS_ENV_ID: process.env.NEXT_PUBLIC_FORMBRICKS_ENV_ID,
     NEXT_PUBLIC_POSTHOG_API_HOST: process.env.NEXT_PUBLIC_POSTHOG_API_HOST,

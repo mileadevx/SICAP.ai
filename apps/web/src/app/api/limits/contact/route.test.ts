@@ -8,7 +8,21 @@ const hoisted = vi.hoisted(() => ({
   insertFails: false,
   info: vi.fn(),
   error: vi.fn(),
+  env: {} as { LIMIT_CONTACT_EMAIL?: string; LISTMONK_API_KEY?: string },
+  // Work passed to `after`, run by the test.
+  deferred: [] as (() => Promise<void>)[],
+  sendLimitContact: vi.fn(),
 }));
+
+vi.mock("next/server", () => ({
+  after: (work: () => Promise<void>) => {
+    hoisted.deferred.push(work);
+  },
+}));
+
+vi.mock("@/lib/env", () => ({ env: hoisted.env }));
+
+vi.mock("@/lib/listmonk", () => ({ sendLimitContact: hoisted.sendLimitContact }));
 
 vi.mock("next-axiom", () => ({
   Logger: class {
@@ -64,7 +78,16 @@ beforeEach(() => {
   hoisted.insertFails = false;
   hoisted.info.mockClear();
   hoisted.error.mockClear();
+  hoisted.env.LIMIT_CONTACT_EMAIL = undefined;
+  hoisted.env.LISTMONK_API_KEY = undefined;
+  hoisted.deferred.length = 0;
+  hoisted.sendLimitContact.mockReset();
 });
+
+const mailOn = () => {
+  hoisted.env.LIMIT_CONTACT_EMAIL = "inbox@example.com";
+  hoisted.env.LISTMONK_API_KEY = "key";
+};
 
 afterEach(() => {
   vi.useRealTimers();
@@ -117,6 +140,62 @@ describe("POST /api/limits/contact", () => {
     const line = hoisted.info.mock.calls[0]?.[0] as string;
     expect(line).not.toContain("spitale");
     expect(line).not.toContain("ana@example.com");
+  });
+
+  it("mails nothing without the inbox setting or the Listmonk key", async () => {
+    expect((await post(BODY)).status).toBe(200);
+    hoisted.env.LIMIT_CONTACT_EMAIL = "inbox@example.com";
+    expect((await post(BODY)).status).toBe(200);
+    expect(hoisted.deferred).toEqual([]);
+    expect(hoisted.sendLimitContact).not.toHaveBeenCalled();
+  });
+
+  it("mails the submission after the response, with the account as reply-to", async () => {
+    mailOn();
+    hoisted.sendLimitContact.mockResolvedValue(true);
+    expect((await post(BODY)).status).toBe(200);
+    expect(hoisted.sendLimitContact).not.toHaveBeenCalled();
+    await hoisted.deferred[0]?.();
+    expect(hoisted.sendLimitContact).toHaveBeenCalledWith({
+      to: "inbox@example.com",
+      replyTo: "ana@example.com",
+      data: {
+        name: "ana@example.com",
+        email: "ana@example.com",
+        userId: "u1",
+        kind: "rows",
+        purpose: "press",
+        message: BODY.message,
+      },
+    });
+    expect(hoisted.info).toHaveBeenLastCalledWith(
+      "limit_contact_mail site=sicap.ai userId=u1 sent=true",
+    );
+  });
+
+  it("logs a failed send and still answers 200", async () => {
+    mailOn();
+    hoisted.sendLimitContact.mockRejectedValueOnce(new Error("listmonk down"));
+    expect((await post(BODY)).status).toBe(200);
+    await hoisted.deferred[0]?.();
+    expect(hoisted.info).toHaveBeenLastCalledWith(
+      "limit_contact_mail site=sicap.ai userId=u1 sent=false",
+    );
+    hoisted.sendLimitContact.mockResolvedValueOnce(false);
+    expect((await post(BODY)).status).toBe(200);
+    await hoisted.deferred[1]?.();
+    expect(hoisted.info).toHaveBeenLastCalledWith(
+      "limit_contact_mail site=sicap.ai userId=u1 sent=false",
+    );
+  });
+
+  it("sets no reply-to from an address that is not plain", async () => {
+    mailOn();
+    hoisted.session = { user: { id: "u1", email: "ana@example.com\r\nBcc: x@example.com" } };
+    hoisted.sendLimitContact.mockResolvedValue(true);
+    await post(BODY);
+    await hoisted.deferred[0]?.();
+    expect(hoisted.sendLimitContact.mock.calls[0]?.[0]).toMatchObject({ replyTo: undefined });
   });
 
   it("takes three submissions a day, then answers 429", async () => {

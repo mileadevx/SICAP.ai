@@ -114,7 +114,7 @@ A signed-in account opens a limited number of different contracts per Bucharest 
 
 ### Limit screen
 
-The daily rows, the depth and the daily contracts render `LimitScreen` (`components/limit-screen.tsx`) in place of the content; a block and the sign-in prompt keep `SearchNotice`. The screen never shows a limit value. Once a Bucharest month per kind, an account can confirm it is not a robot and not a commercial user (`POST /api/limits/confirm`, a `limit_grant` row), which doubles that limit for the rest of the day; for depth, only for the one list. A contact form posts to `POST /api/limits/contact`. Deep dive: [`docs/architecture.md`](docs/architecture.md#limit-screen-and-monthly-confirmation).
+The daily rows, the depth and the daily contracts render `LimitScreen` (`components/limit-screen.tsx`) in place of the content; a block and the sign-in prompt keep `SearchNotice`. The screen never shows a limit value. Once a Bucharest month per kind, an account can confirm it is not a robot and not a commercial user (`POST /api/limits/confirm`, a `limit_grant` row), which doubles that limit for the rest of the day; for depth, only for the one list. A contact form posts to `POST /api/limits/contact`, which logs the message and, with `LIMIT_CONTACT_EMAIL` set, mails it through Listmonk. Deep dive: [`docs/architecture.md`](docs/architecture.md#limit-screen-and-monthly-confirmation).
 
 ### Environment Variables
 
@@ -128,6 +128,7 @@ Required in `.env`:
 Optional:
 - `SEARCH_ROWS_DAY` - Daily search rows per signed-in account; absent means no limit
 - `CONTRACTS_DAY` - Different contract pages per signed-in account per day; absent means no limit
+- `LIMIT_CONTACT_EMAIL` - Inbox for the limit screen's contact form (a Listmonk subscriber); absent means the messages are only logged
 
 ## Code Conventions
 
