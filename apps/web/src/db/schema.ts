@@ -163,6 +163,9 @@ export const accountLimit = sqliteTable("account_limit", {
   dayRows: integer("day_rows"), // replaces the SEARCH_ROWS_DAY setting for this account
   listResults: integer("list_results"), // replaces the depth of one search or list
   contractsDay: integer("contracts_day"), // replaces the CONTRACTS_DAY setting for this account
+  mcpDayCredits: integer("mcp_day_credits"), // replaces the MCP's credits a UTC day
+  mcpMonthCredits: integer("mcp_month_credits"), // replaces the MCP's credits a UTC month
+  mcpUntil: integer("mcp_until", { mode: "timestamp_ms" }), // the two MCP values end then
   note: text("note"),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }),
 });

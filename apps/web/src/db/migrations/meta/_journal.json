@@ -29,6 +29,13 @@
       "when": 1796322403097,
       "tag": "0003_silly_the_phantom",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796433688547,
+      "tag": "0004_mcp_allowance",
+      "breakpoints": true
     }
   ]
 }

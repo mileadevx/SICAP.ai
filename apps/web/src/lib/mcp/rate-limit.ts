@@ -2,10 +2,6 @@ import { sql } from "drizzle-orm";
 import { db, mcpRateLimit } from "@/db/schema";
 
 const MINUTE_LIMIT = 60; // calls per minute: stops runaway agent loops
-// Credits follow https://api.sicap.ai/pricing: one credit per contract returned, at least one
-// per call. The allowances are the free API plan's, so the MCP is not a larger free tier.
-const DAY_CREDITS = 100;
-const MONTH_CREDITS = 1000;
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
 const BUSY_RETRY_MS = 3000;
@@ -13,24 +9,69 @@ const BUSY_RETRY_MS = 3000;
 /** `busy` is not a used-up window: calls still running hold the credits that are left. */
 export type RateLimitWindow = "minute" | "day" | "month" | "busy";
 
-const HIGHER_LIMITS = "Pentru limite mai mari folosește https://api.sicap.ai/";
+/** Credits an account may use on the MCP per UTC day and per UTC month. */
+export interface McpAllowance {
+  day: number;
+  month: number;
+}
+
+// Credits follow https://api.sicap.ai/pricing: one credit per contract returned, at least one
+// per call. The default is the free API plan's allowance, so the MCP is not a larger free tier.
+// An account gets other figures only from `getMcpAllowance` (lib/mcp/allowance.ts).
+export const DEFAULT_MCP_ALLOWANCE: Readonly<McpAllowance> = { day: 100, month: 1000 };
+
+// The API's subscriptions apply to API keys. The MCP counts its own credits and takes an
+// account's figures only from `getMcpAllowance`, so a subscriber must not read "buy on the API".
+const API_PLANS =
+  "Conectorul MCP nu preia automat limitele abonamentului SICAP API (https://api.sicap.ai/). Dacă ai un abonament, scrie-ne la contact@sicap.ai.";
 const CREDIT_UNIT = "1 credit = 1 contract returnat";
 const API_PRICING_URL = "https://api.sicap.ai/pricing";
 
-const MESSAGES: Record<RateLimitWindow, string> = {
-  minute: `Limită depășită: maxim ${MINUTE_LIMIT} apeluri pe minut. Încetinește ritmul. ${HIGHER_LIMITS}`,
-  day: `Limită zilnică depășită: maxim ${DAY_CREDITS} credite pe zi (${CREDIT_UNIT}). Încearcă din nou mâine (UTC). ${HIGHER_LIMITS}`,
-  month: `Limită lunară depășită: maxim ${MONTH_CREDITS} credite pe lună (${CREDIT_UNIT}). Limita se resetează la începutul lunii următoare (UTC). ${HIGHER_LIMITS}`,
-  busy: "Alte apeluri ale acestui cont sunt încă în curs și rețin creditele rămase. Așteaptă câteva secunde și încearcă din nou.",
-};
+const isDefault = (allowance: McpAllowance): boolean =>
+  allowance.day === DEFAULT_MCP_ALLOWANCE.day && allowance.month === DEFAULT_MCP_ALLOWANCE.month;
+
+/**
+ * True for an account whose day or month figure is 0 or less: it was refused on purpose, so its
+ * messages carry no figure, no reset time and nothing about plans.
+ */
+export const isRefused = (allowance: McpAllowance): boolean =>
+  allowance.day <= 0 || allowance.month <= 0;
+
+const REFUSED_MESSAGE =
+  "Accesul la conectorul MCP este suspendat pentru acest cont. Scrie-ne la contact@sicap.ai.";
+const REFUSED_INSTRUCTIONS =
+  "This account may not use the SICAP.ai MCP. Do not call SICAP tools again. Tell the user this now, in their language, and that they can write to contact@sicap.ai.";
+
+/**
+ * The Romanian message of a rejected call, with the account's own allowance. Only an account on
+ * the default allowance is told that a subscription is not applied by itself.
+ */
+export function limitMessage(window: RateLimitWindow, allowance: McpAllowance): string {
+  if ((window === "day" || window === "month") && isRefused(allowance)) {
+    return REFUSED_MESSAGE;
+  }
+  const plans = isDefault(allowance) ? ` ${API_PLANS}` : "";
+  switch (window) {
+    case "minute":
+      return `Limită depășită: maxim ${MINUTE_LIMIT} apeluri pe minut. Încetinește ritmul.`;
+    case "day":
+      return `Limită zilnică depășită: maxim ${allowance.day} credite pe zi (${CREDIT_UNIT}). Încearcă din nou mâine (UTC).${plans}`;
+    case "month":
+      return `Limită lunară depășită: maxim ${allowance.month} credite pe lună (${CREDIT_UNIT}). Limita se resetează la începutul lunii următoare (UTC).${plans}`;
+    case "busy":
+      return "Alte apeluri ale acestui cont sunt încă în curs și rețin creditele rămase. Așteaptă câteva secunde și încearcă din nou.";
+  }
+}
 
 export class RateLimitError extends Error {
   readonly window: RateLimitWindow;
+  readonly allowance: McpAllowance;
 
-  constructor(window: RateLimitWindow) {
-    super(MESSAGES[window]);
+  constructor(window: RateLimitWindow, allowance: McpAllowance = DEFAULT_MCP_ALLOWANCE) {
+    super(limitMessage(window, allowance));
     this.name = "RateLimitError";
     this.window = window;
+    this.allowance = allowance;
   }
 }
 
@@ -61,10 +102,15 @@ export function retryAfterSeconds(window: RateLimitWindow, now = Date.now()): nu
  * What the calling agent should do about a rejected call or a used-up window. It goes into
  * the tool result, in English like the tool descriptions, because the agent reads it and then
  * writes to the user in the user's language. For the day and month windows it asks the agent
- * to stop calling and to point the user to the paid API plans. The other two only ask for a
- * pause.
+ * to stop calling, with the account's own allowance, and to tell the user that an API
+ * subscription does not raise it by itself; a refused account gets a plain refusal instead.
+ * The other two only ask for a pause.
  */
-export function limitInstructions(window: RateLimitWindow, now = Date.now()): string {
+export function limitInstructions(
+  window: RateLimitWindow,
+  now = Date.now(),
+  allowance: McpAllowance = DEFAULT_MCP_ALLOWANCE,
+): string {
   if (window === "minute" || window === "busy") {
     const wait = retryAfterSeconds(window, now);
     const pause = `Wait ${wait} ${wait === 1 ? "second" : "seconds"}`;
@@ -72,8 +118,14 @@ export function limitInstructions(window: RateLimitWindow, now = Date.now()): st
       ? `Too many calls in one minute. ${pause}, then continue.`
       : `Other SICAP calls from this account are still running and hold the credits that are left. ${pause}, then retry this call, and send SICAP calls one at a time.`;
   }
+  if (isRefused(allowance)) {
+    return REFUSED_INSTRUCTIONS;
+  }
   const reset = new Date(resetAt(window, now)).toISOString();
-  return `The free SICAP.ai MCP allowance for this ${window} is used up (${DAY_CREDITS} credits a day, ${MONTH_CREDITS} a month, 1 credit = 1 contract returned). It resets at ${reset}. Do not call SICAP tools again before then. Tell the user this now, in their language, and tell them that the SICAP API has paid plans with higher limits: ${API_PRICING_URL}`;
+  const used = `The SICAP.ai MCP allowance for this ${window} is used up (${allowance.day} credits a day, ${allowance.month} a month, 1 credit = 1 contract returned). It resets at ${reset}. Do not call SICAP tools again before then. Tell the user this now, in their language.`;
+  return isDefault(allowance)
+    ? `${used} Also tell them that this MCP does not take the limits of a SICAP API subscription automatically, and that a subscriber can write to contact@sicap.ai to have them applied here. The API plans: ${API_PRICING_URL}`
+    : used;
 }
 
 // Row ids in `mcp_rate_limit`. The month index is year * 12 + month, on UTC. `held` rows are
@@ -108,15 +160,16 @@ const read = (id: string) =>
     .from(mcpRateLimit)
     .where(sql`${mcpRateLimit.id} = ${id}`);
 
-/** Credits held for one call in flight. */
+/** Credits held for one call in flight, and the allowance the call was checked against. */
 export interface Reservation {
   now: number;
   credits: number;
+  allowance: McpAllowance;
 }
 
 /**
  * Per-user limiter backed by Turso. It counts calls per minute, and credits per UTC day and
- * per UTC month. The day and month rows hold settled credits only. Credits of calls still
+ * per UTC month against `allowance`, the account's from `getMcpAllowance`. The day and month rows hold settled credits only. Credits of calls still
  * running are held in a per-minute row, so parallel calls see each other.
  *
  * Call it before the tool runs with the most credits the call can cost. One batch adds one to
@@ -132,8 +185,9 @@ export async function enforceRateLimit(
   userId: string,
   maxCredits = 1,
   now = Date.now(),
+  allowance: McpAllowance = DEFAULT_MCP_ALLOWANCE,
 ): Promise<Reservation> {
-  const reservation: Reservation = { now, credits: creditsFor(maxCredits) };
+  const reservation: Reservation = { now, credits: creditsFor(maxCredits), allowance };
   const rows = windowsAt(userId, now);
 
   const [[minuteRow], [heldRow], heldBefore, dayRows, monthRows] = await db.batch([
@@ -151,19 +205,19 @@ export async function enforceRateLimit(
 
   // Longest wait first, so the message names the one that applies.
   let window: RateLimitWindow | null = null;
-  if (month >= MONTH_CREDITS) {
+  if (month >= allowance.month) {
     window = "month";
-  } else if (day >= DAY_CREDITS) {
+  } else if (day >= allowance.day) {
     window = "day";
   } else if (minuteRow && minuteRow.count > MINUTE_LIMIT) {
     window = "minute";
-  } else if (day + heldByOthers >= DAY_CREDITS || month + heldByOthers >= MONTH_CREDITS) {
+  } else if (day + heldByOthers >= allowance.day || month + heldByOthers >= allowance.month) {
     window = "busy";
   }
   if (window) {
     // Best effort: a hold that stays behind stops counting after two minutes.
     await releaseCredits(userId, reservation).catch(() => {});
-    throw new RateLimitError(window);
+    throw new RateLimitError(window, allowance);
   }
   return reservation;
 }
@@ -195,9 +249,9 @@ export async function chargeCredits(
 
   const crossed = (count: number, limit: number) => count >= limit && count - credits < limit;
   let reached: "day" | "month" | null = null;
-  if (crossed(monthRow?.count ?? 0, MONTH_CREDITS)) {
+  if (crossed(monthRow?.count ?? 0, reservation.allowance.month)) {
     reached = "month";
-  } else if (crossed(dayRow?.count ?? 0, DAY_CREDITS)) {
+  } else if (crossed(dayRow?.count ?? 0, reservation.allowance.day)) {
     reached = "day";
   }
   return { credits, reached };
