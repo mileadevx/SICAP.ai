@@ -62,7 +62,7 @@ The dataset discriminator is the slug `licitatii | achizitii | achizitii-offline
 
 ### Rate limiting & telemetry
 
-`lib/mcp/rate-limit.ts` limits each user in three windows on `mcp_rate_limit`: 60 calls per minute, 100 credits per UTC day and 1,000 credits per UTC month. A credit is one contract returned, with a minimum of one per call (`creditsFor`), the unit https://api.sicap.ai/pricing sells. `search_contracts` costs one credit per row. `get_company` and `get_authority` cost one credit per contract in the profile's `items` (up to 20). `get_contract`, `get_locality_stats` and `get_totals` cost one. The two credit allowances equal the free API plan. They are constants in that file; change them there.
+`lib/mcp/rate-limit.ts` limits each user in three windows on `mcp_rate_limit`: 60 calls per minute, 100 credits per UTC day and 1,000 credits per UTC month. A credit is one contract returned, with a minimum of one per call (`creditsFor`), the unit https://api.sicap.ai/pricing sells. `search_contracts` costs one credit per row. `get_company` and `get_authority` cost one credit per contract in the profile's `items` (up to 20). `get_contract`, `get_locality_stats` and `get_totals` cost one. The default allowances, `DEFAULT_MCP_ALLOWANCE` in that file, equal the free API plan. An account can have its own (see below).
 
 `enforceRateLimit(userId, maxCredits)` runs before the tool with the most the call can cost (`clampPerPage(perPage)` for a search, 20 for `get_company` and `get_authority`, 1 otherwise). The day row (`${userId}:c:d:${day}`) and the month row (`${userId}:c:m:${year * 12 + month}`) hold settled credits only. Credits of calls still running are held in a per-minute row (`${userId}:c:h:${minute}`). One `db.batch` adds one to the minute row (`${userId}:${minute}`), adds the hold, and reads the hold of the minute before and the day and month rows. The adds are `INSERT ... ON CONFLICT DO UPDATE ... RETURNING` upserts, so parallel calls see each other. The call is rejected in this order: month used up, day used up, more than 60 calls this minute, then `busy` when the settled credits plus the holds of other calls reach the day or month allowance. Otherwise it passes, so an account can end a window at most one response over (49 credits). A rejected call drops its hold and charges nothing, so retries do not use up the month.
 
@@ -70,9 +70,41 @@ After the tool returns, `chargeCredits` adds the real cost to the day and month 
 
 `busy` is a transient rejection, not a used-up allowance: its message and `instructions` ask the agent to wait 3 seconds and retry, one call at a time, and do not mention the API plans. It depends on what other calls hold, not on how close the account is to the limit: a search holds its full `perPage` until it returns, so on a fresh account the third of three parallel 50-row searches gets `busy` while the first two run. With the default `perPage` of 10, ten can run at once.
 
-This is an approximation of the public API's credit ledger, not a shared wallet. A paid API plan does not raise the MCP allowance. The `${userId}:d:${day}` rows from the earlier 500 calls a day limit are no longer read. The day, month and minute messages are in Romanian and point to https://api.sicap.ai/ for higher limits. Better Auth's own limiter can't see MCP-adapter traffic, so tools enforce this directly. Each call logs an Axiom `mcp.tool` event with `userId`, `tool`, args (incl. query text), `n`, `credits`, `limitReached` (set on the call that uses up a day or month), `latencyMs`, and `status` (`ok` / `rate_limited` / `error`).
+This is an approximation of the public API's credit ledger, not a shared wallet. A paid API plan does not raise the MCP allowance by itself: the allowance comes from `getMcpAllowance` only. The `${userId}:d:${day}` rows from the earlier 500 calls a day limit are no longer read. The day, month and minute messages are in Romanian and print the account's own figures. On the default allowance, the day and month messages add that the MCP does not take an API subscription's limits by itself and that a subscriber can write to contact@sicap.ai. Better Auth's own limiter can't see MCP-adapter traffic, so tools enforce this directly. Each call logs an Axiom `mcp.tool` event with `userId`, `tool`, args (incl. query text), `n`, `credits`, `limitReached` (set on the call that uses up a day or month), `latencyMs`, and `status` (`ok` / `rate_limited` / `error`).
 
-Tool failures return an MCP tool error (`isError: true`) with the same `{ error }` JSON text; rate-limit errors also carry `retryAfter` in seconds. They also carry `instructions`, English text from `limitInstructions` written for the calling agent: for the day and month windows it says to stop calling, to tell the user the free allowance is used up and when it resets, and to point them to the paid plans at https://api.sicap.ai/pricing. For the minute and `busy` rejections it only says how long to wait. The successful call whose charge crosses an allowance gets the day or month text as a second content block (`chargeCredits` reports the window in `reached`, on that one call only, from the settled counters), so the user hears about it even if the agent makes no further call. An expired access token gets the same 401 and `WWW-Authenticate` response as a missing one, so clients refresh the token. Signed-in `/cauta` results and MCP tool calls write one `account_read` usage log line each (`lib/account-limit.ts` for search, `lib/account-read.ts` for MCP), with per-account read counters for the Bucharest calendar day and a ten-minute window kept in `mcp_rate_limit`. The site's reads count under `${userId}:r:d:${day}` and `${userId}:r:t:${bucket}`, and signed-in search enforces limits on them (see [Signed-in search limits](#signed-in-search-limits)). MCP reads count under `${userId}:m:d:${day}` and `${userId}:m:t:${bucket}`, are logged only, and use none of the site's allowance: `nDay` in a `kind=mcp` line is the account's MCP rows that day.
+Tool failures return an MCP tool error (`isError: true`) with the same `{ error }` JSON text; rate-limit errors also carry `retryAfter` in seconds. They also carry `instructions`, English text from `limitInstructions` written for the calling agent: for the day and month windows it says to stop calling and to tell the user the allowance, with the account's figures, is used up and when it resets. On the default allowance it adds the same note about API subscriptions and the paid plans at https://api.sicap.ai/pricing. For the minute and `busy` rejections it only says how long to wait. The successful call whose charge crosses an allowance gets the day or month text as a second content block (`chargeCredits` reports the window in `reached`, on that one call only, from the settled counters), so the user hears about it even if the agent makes no further call. An expired access token gets the same 401 and `WWW-Authenticate` response as a missing one, so clients refresh the token. Signed-in `/cauta` results and MCP tool calls write one `account_read` usage log line each (`lib/account-limit.ts` for search, `lib/account-read.ts` for MCP), with per-account read counters for the Bucharest calendar day and a ten-minute window kept in `mcp_rate_limit`. The site's reads count under `${userId}:r:d:${day}` and `${userId}:r:t:${bucket}`, and signed-in search enforces limits on them (see [Signed-in search limits](#signed-in-search-limits)). MCP reads count under `${userId}:m:d:${day}` and `${userId}:m:t:${bucket}`, are logged only, and use none of the site's allowance: `nDay` in a `kind=mcp` line is the account's MCP rows that day.
+
+### MCP allowance per account
+
+`getMcpAllowance(userId)` in `lib/mcp/allowance.ts` is the one place the MCP learns an account's day and month credits. The route calls it before `enforceRateLimit` and passes the result through: the limiter, the reservation, `chargeCredits`, `RateLimitError` and `limitInstructions` all use the account's figures. Today it reads `mcp_day_credits`, `mcp_month_credits` and `mcp_until` from the account's `account_limit` row. No row, a null column or a past `mcp_until` gives the defaults (100 and 1,000). A read that fails gives the defaults and logs `mcp.allowance_failed`, so a database error never hands out more than the free allowance.
+
+A bad hand edit never gives more than was meant. SQLite keeps text that does not look like a number as text, so `'1,000'` in a figure comes back as a string: a figure that is not a finite number gives the default for that column, and one that is not an integer is rounded down. A `mcp_until` that cannot be read as a date counts as ended, so the account is back on 100 and 1,000. Each read logs `mcp.allowance_invalid` with the account id and the names of the unreadable columns, and `mcp.allowance_lapsed` with the account id when a row has figures and its `mcp_until` has passed, which also catches a date typed in seconds. Neither log carries a value. A day or month of 0 or less refuses every call with a plain message: no figure, no reset time, no `retryAfter`, and nothing about plans.
+
+The counters stay the MCP's own: an account with its API plan's figures here has that allowance on the API and the same again on the MCP. Nothing is shared with or taken from the API account.
+
+The values are set by hand, only by someone with database access. An account cannot set them. Match the account by an address that is verified on both sides, and give the subscription's period end as `mcp_until` so a cancelled plan does not keep the allowance. Write the figures as plain integers with no separators (`20000`, never `20.000` or `20,000`: SQLite reads `20.000` as 20) and the date as `unixepoch('2027-01-31') * 1000`:
+
+```sql
+-- find the account; go on only if email_verified is 1
+SELECT id, email, email_verified FROM user WHERE email = '<address>' COLLATE NOCASE;
+
+-- give it the Professional plan's figures until the end of its paid period
+INSERT INTO account_limit (user_id, mcp_day_credits, mcp_month_credits, mcp_until, note, updated_at)
+VALUES ('<user id>', 1000, 20000, unixepoch('<period end, YYYY-MM-DD>') * 1000,
+  'API Professional on the MCP', unixepoch() * 1000)
+ON CONFLICT (user_id) DO UPDATE SET mcp_day_credits = excluded.mcp_day_credits,
+  mcp_month_credits = excluded.mcp_month_credits, mcp_until = excluded.mcp_until,
+  note = excluded.note, updated_at = excluded.updated_at;
+
+-- back to the defaults
+UPDATE account_limit SET mcp_day_credits = NULL, mcp_month_credits = NULL, mcp_until = NULL,
+  updated_at = unixepoch() * 1000
+WHERE user_id = '<user id>';
+```
+
+The API plans today: Starter 200 a day and 3,000 a month, Professional 1,000 and 20,000, Professional Plus 5,000 and 100,000 (`convex/config/pricing.ts` in `sicap-pro/public-api`). A new value applies from the account's next tool call.
+
+Rollout: apply migration `0004` (`pnpm db:migrate`) before the deploy. It adds the three nullable columns to `account_limit`. The other order is safe too: until the migration runs, every MCP call gets the defaults and logs `mcp.allowance_failed`.
 
 ### Gotchas
 
@@ -118,9 +150,10 @@ The limiter fails open. Any database error, including a missing `account_limit` 
 - `day_rows` replaces `SEARCH_ROWS_DAY` for the account, and applies even with no setting.
 - `list_results` replaces the depth of 200 results for one search or list.
 - `contracts_day` replaces `CONTRACTS_DAY` for the account, and applies even with no setting.
+- `mcp_day_credits` and `mcp_month_credits` replace the MCP's 100 credits a UTC day and 1,000 a UTC month for the account. `mcp_until` (epoch ms) ends both: from that instant the account is back on the defaults. Null means no end. Plain integers with no separators, and `unixepoch('2027-01-31') * 1000` for the date. See [MCP allowance per account](#mcp-allowance-per-account).
 - `note` and `updated_at` are for the person editing the row.
 
-A value of 0 or less in `day_rows`, `list_results` or `contracts_day` refuses everything that limit covers, and a monthly confirmation does not lift it (twice 0 is 0). This is unlike the settings, where 0 means no limit. Leave a column null to fall back to the default. Edit rows in Drizzle Studio or with SQL:
+A value of 0 or less in `day_rows`, `list_results`, `contracts_day`, `mcp_day_credits` or `mcp_month_credits` refuses everything that limit covers, and a monthly confirmation does not lift it (twice 0 is 0). This is unlike the settings, where 0 means no limit. Leave a column null to fall back to the default. Edit rows in Drizzle Studio or with SQL:
 
 ```sql
 -- block an account
@@ -155,7 +188,7 @@ Rollout: add `CONTRACTS_DAY` to the hosting settings before the deploy.
 
 ## Limit screen and monthly confirmation
 
-`LimitScreen` (`components/limit-screen.tsx`) replaces the content when an account reaches its daily rows (`kind: "rows"`), the depth of a search or list (`depth`) or its daily contracts (`contracts`). It is the same screen for the three, rendered by `SearchList`, the five list components and `ContractGate` from the first display. It names the limit that was reached and never shows a limit value. For rows and contracts it says the limit resets tomorrow at 00:00, Romanian time; depth does not reset daily. It links to the API and MCP pricing page (`PRICING_URL` in `lib/pricing.ts`) and carries a short contact form. A block and the sign-in prompt keep `SearchNotice`.
+`LimitScreen` (`components/limit-screen.tsx`) replaces the content when an account reaches its daily rows (`kind: "rows"`), the depth of a search or list (`depth`) or its daily contracts (`contracts`). It is the same screen for the three, rendered by `SearchList`, the five list components and `ContractGate` from the first display. It names the limit that was reached and never shows a limit value. For rows and contracts it says the limit resets tomorrow at 00:00, Romanian time; depth does not reset daily. It links to the API pricing page (`PRICING_URL` in `lib/pricing.ts`) and carries a short contact form. A block and the sign-in prompt keep `SearchNotice`.
 
 The limiters return what the screen needs as `LimitReached` (`lib/limit-screen.ts`): `kind`, `confirmable` and, for depth, `scope`, the list key. The key is `listRequestId` over the query and filters with page and page size set to 0, so it is the same for every page of one list.
 

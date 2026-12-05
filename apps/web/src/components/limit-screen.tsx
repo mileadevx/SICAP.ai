@@ -63,7 +63,7 @@ export function LimitScreen({ limit }: { limit: LimitReached }) {
 
       <p>
         <a href={PRICING_URL} className="font-medium text-primary hover:underline">
-          Vezi prețurile pentru API și MCP
+          Vezi prețurile pentru API
         </a>
       </p>
 

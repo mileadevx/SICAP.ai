@@ -28,8 +28,10 @@ vi.mock("@/db/schema", () => ({
 import {
   chargeCredits,
   creditsFor,
+  DEFAULT_MCP_ALLOWANCE,
   enforceRateLimit,
   limitInstructions,
+  type McpAllowance,
   RateLimitError,
   type Reservation,
   releaseCredits,
@@ -69,14 +71,25 @@ const state = (s: {
   s.month === undefined ? [] : [{ count: s.month }],
 ];
 
-const rejection = async (maxCredits: number, result: unknown[]): Promise<RateLimitError> => {
+// The API's Professional plan: 1,000 credits a day and 20,000 a month.
+const PROFESSIONAL: McpAllowance = { day: 1000, month: 20_000 };
+
+const rejection = async (
+  maxCredits: number,
+  result: unknown[],
+  allowance?: McpAllowance,
+): Promise<RateLimitError> => {
   hoisted.batchResult = result;
-  const err = await enforceRateLimit("u1", maxCredits, NOW).catch((e: unknown) => e);
+  const err = await enforceRateLimit("u1", maxCredits, NOW, allowance).catch((e: unknown) => e);
   expect(err).toBeInstanceOf(RateLimitError);
   return err as RateLimitError;
 };
 
-const held = (credits: number): Reservation => ({ now: NOW, credits });
+const held = (credits: number, allowance: McpAllowance = DEFAULT_MCP_ALLOWANCE): Reservation => ({
+  now: NOW,
+  credits,
+  allowance,
+});
 
 beforeEach(() => {
   hoisted.insertCalls.length = 0;
@@ -168,6 +181,40 @@ describe("enforceRateLimit", () => {
     hoisted.batchResult = state({ held: 100, day: 40, month: 40 });
     await expect(enforceRateLimit("u1", 50, NOW)).resolves.toEqual(held(50));
   });
+
+  it("keeps 100 a day and 1000 a month for an account with no allowance of its own", async () => {
+    const err = await rejection(1, state({ held: 1, day: 100, month: 100 }));
+    expect(err.allowance).toEqual({ day: 100, month: 1000 });
+    expect(err.message).toContain("maxim 100 credite pe zi");
+  });
+});
+
+describe("enforceRateLimit with the account's allowance", () => {
+  it("passes past the free figures when the account has a larger allowance", async () => {
+    hoisted.batchResult = state({ held: 50, day: 150, month: 5000 });
+    await expect(enforceRateLimit("u1", 50, NOW, PROFESSIONAL)).resolves.toEqual(
+      held(50, PROFESSIONAL),
+    );
+  });
+
+  it("rejects at the account's own day and prints its figure", async () => {
+    const err = await rejection(1, state({ held: 1, day: 1000, month: 5000 }), PROFESSIONAL);
+    expect(err.window).toBe("day");
+    expect(err.allowance).toEqual(PROFESSIONAL);
+    expect(err.message).toContain("maxim 1000 credite pe zi");
+    expect(err.message).not.toContain("maxim 100 credite");
+  });
+
+  it("rejects at the account's own month and prints its figure", async () => {
+    const err = await rejection(1, state({ held: 1, day: 10, month: 20_000 }), PROFESSIONAL);
+    expect(err.window).toBe("month");
+    expect(err.message).toContain("maxim 20000 credite pe lună");
+  });
+
+  it("measures busy against the account's allowance", async () => {
+    const err = await rejection(1, state({ held: 51, day: 950, month: 950 }), PROFESSIONAL);
+    expect(err.window).toBe("busy");
+  });
 });
 
 describe("releaseCredits", () => {
@@ -206,12 +253,54 @@ describe("chargeCredits", () => {
     });
   });
 
+  it("reports the account's own day, not the free one", async () => {
+    hoisted.batchResult = [[{ count: 150 }], [{ count: 150 }], [{ count: 0 }]];
+    await expect(chargeCredits("u1", held(50, PROFESSIONAL), 50)).resolves.toEqual({
+      credits: 50,
+      reached: null,
+    });
+    hoisted.batchResult = [[{ count: 1010 }], [{ count: 3000 }], [{ count: 0 }]];
+    await expect(chargeCredits("u1", held(50, PROFESSIONAL), 50)).resolves.toEqual({
+      credits: 50,
+      reached: "day",
+    });
+  });
+
   it("stays quiet when an earlier charge already crossed the window", async () => {
     hoisted.batchResult = [[{ count: 149 }], [{ count: 149 }], [{ count: 0 }]];
     await expect(chargeCredits("u1", held(50), 49)).resolves.toEqual({
       credits: 49,
       reached: null,
     });
+  });
+});
+
+describe("an account refused on purpose", () => {
+  const refused: McpAllowance[] = [
+    { day: 100, month: 0 },
+    { day: -5, month: 20_000 },
+    { day: 0, month: 0 },
+  ];
+
+  it("gets a plain Romanian refusal with no figure, reset time or plan", async () => {
+    for (const allowance of refused) {
+      const err = await rejection(1, state({ held: 1, day: 0, month: 0 }), allowance);
+      expect(err.message).toBe(
+        "Accesul la conectorul MCP este suspendat pentru acest cont. Scrie-ne la contact@sicap.ai.",
+      );
+      expect(err.message).not.toMatch(/maxim|resetează|abonament|-5|\b0\b/);
+    }
+  });
+
+  it("tells the agent to stop, with no figure and no reset time", () => {
+    for (const allowance of refused) {
+      for (const window of ["day", "month"] as const) {
+        const text = limitInstructions(window, NOW, allowance);
+        expect(text).toBe(
+          "This account may not use the SICAP.ai MCP. Do not call SICAP tools again. Tell the user this now, in their language, and that they can write to contact@sicap.ai.",
+        );
+      }
+    }
   });
 });
 
@@ -223,6 +312,31 @@ describe("limitInstructions", () => {
     expect(text).toContain("Tell the user");
     expect(text).toContain("https://api.sicap.ai/pricing");
     expect(limitInstructions("month", NOW)).toContain("resets at 2026-12-01T00:00:00.000Z");
+  });
+
+  it("prints the free figures for an account with no allowance of its own", () => {
+    expect(limitInstructions("day", NOW)).toContain("(100 credits a day, 1000 a month,");
+  });
+
+  it("prints the account's own figures", () => {
+    const text = limitInstructions("month", NOW, PROFESSIONAL);
+    expect(text).toContain("(1000 credits a day, 20000 a month,");
+    expect(text).not.toContain("free");
+  });
+
+  it("does not tell a subscriber that the API raises this allowance", () => {
+    expect(limitInstructions("day", NOW)).toContain(
+      "this MCP does not take the limits of a SICAP API subscription automatically",
+    );
+    const err = new RateLimitError("day");
+    expect(err.message).not.toContain("Pentru limite mai mari");
+    expect(err.message).toContain("nu preia automat limitele abonamentului SICAP API");
+    expect(new RateLimitError("minute").message).not.toContain("api.sicap.ai");
+  });
+
+  it("does not ask an account with its own allowance to write in", () => {
+    expect(limitInstructions("day", NOW, PROFESSIONAL)).not.toContain("contact@sicap.ai");
+    expect(new RateLimitError("day", PROFESSIONAL).message).not.toContain("contact@sicap.ai");
   });
 
   it("only asks for a pause on the minute window", () => {

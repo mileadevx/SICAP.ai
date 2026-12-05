@@ -17,6 +17,7 @@ import {
 } from "@sicap/api";
 import { listRequestId, recordAccountRead, requestIp } from "@/lib/account-read";
 import { auth } from "@/lib/auth";
+import { getMcpAllowance } from "@/lib/mcp/allowance";
 import { getContractBySlug } from "@/lib/mcp/contracts";
 import { corsPreflight, withCors } from "@/lib/mcp/cors";
 import { type ContractSlug, clampPerPage, toCompactRow } from "@/lib/mcp/format";
@@ -24,6 +25,7 @@ import { indexToSlug, slugToIndex } from "@/lib/mcp/index-map";
 import {
   chargeCredits,
   enforceRateLimit,
+  isRefused,
   limitInstructions,
   RateLimitError,
   type Reservation,
@@ -115,7 +117,8 @@ const mcpHandler = withMcpAuth(auth, (req, session) => {
     const started = Date.now();
     let reservation: Reservation | null = null;
     try {
-      reservation = await enforceRateLimit(userId, maxCredits, started);
+      const allowance = await getMcpAllowance(userId, started);
+      reservation = await enforceRateLimit(userId, maxCredits, started, allowance);
       const data = await fn();
       const read = summarize(data);
       // chargeCredits drops the hold itself. Clear it first, so a charge that fails after it
@@ -140,7 +143,10 @@ const mcpHandler = withMcpAuth(auth, (req, session) => {
       const result = asText(data);
       if (charge.reached) {
         // This call used up the allowance: say so now, the agent may not call again.
-        result.content.push({ type: "text", text: limitInstructions(charge.reached, started) });
+        result.content.push({
+          type: "text",
+          text: limitInstructions(charge.reached, started, hold.allowance),
+        });
       }
       return result;
     } catch (err) {
@@ -166,8 +172,11 @@ const mcpHandler = withMcpAuth(auth, (req, session) => {
       await log.flush();
       const body: Record<string, unknown> = { error: (err as Error).message };
       if (err instanceof RateLimitError) {
-        body.retryAfter = retryAfterSeconds(err.window, started);
-        body.instructions = limitInstructions(err.window, started);
+        // A refused account has no reset time to wait for.
+        if (!isRefused(err.allowance)) {
+          body.retryAfter = retryAfterSeconds(err.window, started);
+        }
+        body.instructions = limitInstructions(err.window, started, err.allowance);
       }
       return { ...asText(body), isError: true };
     }

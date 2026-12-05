@@ -85,7 +85,7 @@ The app queries four indices via `packages/api/src/es/`:
 
 ### Database Schema
 
-Located in `apps/web/src/db/schema.ts`. Better Auth tables: `user`, `session`, `account`, `verification`. MCP OAuth-provider tables: `oauthApplication`, `oauthAccessToken`, `oauthConsent`. MCP rate limiting and read counters: `mcp_rate_limit`. Per-account limit overrides: `account_limit` (`blocked`, `day_rows`, `list_results`, `contracts_day`). Monthly limit confirmations: `limit_grant`.
+Located in `apps/web/src/db/schema.ts`. Better Auth tables: `user`, `session`, `account`, `verification`. MCP OAuth-provider tables: `oauthApplication`, `oauthAccessToken`, `oauthConsent`. MCP rate limiting and read counters: `mcp_rate_limit`. Per-account limit overrides: `account_limit` (`blocked`, `day_rows`, `list_results`, `contracts_day`, and the MCP's `mcp_day_credits`, `mcp_month_credits`, `mcp_until`). Monthly limit confirmations: `limit_grant`.
 
 ### API Package Pattern
 
@@ -102,7 +102,7 @@ Firm pages, the footer and `/despre` carry plain anchors to harta-firmelor.ro (t
 
 ### MCP Server
 
-Authenticated users query the procurement data from Claude and other agents via an OAuth-authenticated MCP server at `/api/mcp` (Better Auth `mcp` plugin + `mcp-handler`, stateless Streamable HTTP). Six read-only tools (`search_contracts`, `get_contract`, `get_company`, `get_authority`, `get_locality_stats`, `get_totals`) wrap `packages/api`, with per-user limits (60 calls a minute, 100 credits a day, 1,000 a month; one credit per contract returned) and Axiom telemetry. Deep dive: `docs/architecture.md`.
+Authenticated users query the procurement data from Claude and other agents via an OAuth-authenticated MCP server at `/api/mcp` (Better Auth `mcp` plugin + `mcp-handler`, stateless Streamable HTTP). Six read-only tools (`search_contracts`, `get_contract`, `get_company`, `get_authority`, `get_locality_stats`, `get_totals`) wrap `packages/api`, with per-user limits (60 calls a minute; 100 credits a day and 1,000 a month unless the account's `account_limit` row sets its own, read by `getMcpAllowance` in `lib/mcp/allowance.ts`; one credit per contract returned) and Axiom telemetry. Deep dive: `docs/architecture.md`.
 
 ### Search limits
 
