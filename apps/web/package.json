@@ -41,7 +41,7 @@
     "@t3-oss/env-nextjs": "^0.8.0",
     "@types/mdx": "^2.0.9",
     "ai": "^4.3.19",
-    "better-auth": "^1.6.11",
+    "better-auth": "^1.7.7",
     "better-sqlite3": "^11.5.0",
     "botid": "^1.4.1",
     "csv-stringify": "^6.4.5",
